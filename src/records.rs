@@ -98,6 +98,14 @@ pub(super) fn schema(v: &V) -> V {
         sql.push("INSERT OR REPLACE INTO ai_state(key,value) VALUES('aiNewNumbers','off')");
         sql.push("INSERT OR REPLACE INTO ai_state(key,value) VALUES('aiMigrated','1')");
     }
+    sql.extend([
+        "CREATE TABLE IF NOT EXISTS kw_rules(id INTEGER PRIMARY KEY, config TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS kw_cases(id INTEGER PRIMARY KEY AUTOINCREMENT, first_mid INTEGER UNIQUE,phone TEXT,rule INTEGER,title TEXT,term TEXT,started INTEGER,expires INTEGER,state TEXT DEFAULT 'Active')",
+        "CREATE INDEX IF NOT EXISTS kw_sender ON kw_cases(phone,expires)",
+        "CREATE TABLE IF NOT EXISTS kw_events(mid INTEGER PRIMARY KEY,case_id INTEGER NOT NULL)",
+        "CREATE INDEX IF NOT EXISTS kw_history ON kw_events(case_id,mid)",
+        "CREATE TRIGGER IF NOT EXISTS kw_cleanup AFTER DELETE ON messages BEGIN UPDATE kw_cases SET first_mid=NULL WHERE first_mid=old.id; DELETE FROM kw_events WHERE mid=old.id; DELETE FROM kw_cases WHERE first_mid IS NULL AND NOT EXISTS(SELECT 1 FROM kw_events WHERE case_id=kw_cases.id); END",
+    ]);
     if version < 13 {
         sql.push("ALTER TABLE replies ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0");
     }

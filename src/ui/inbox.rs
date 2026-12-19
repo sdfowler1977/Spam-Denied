@@ -162,6 +162,10 @@ impl Ui<'_> {
             if !search.is_empty() {
                 chips.push(primary(format!("Clear \u{201c}{search}\u{201d}"), json!(["search"])));
             }
+            if page=="Junk" {
+                chips.push(link("Keyword replies","kwHome"));
+                chips.push(link("Spam reports","kwReports"));
+            }
             n.push(line(chips));
         }
         if !flag(&self.p["primary"]) && search.is_empty() && matches!(page.as_str(), "" | "Inbox") {
@@ -573,8 +577,8 @@ impl Ui<'_> {
             ])
         } else if num(&self.p["waiting"]) > 0 {
             line(vec![
-                primary(format!("{} in review", self.p["waiting"]), json!(["queue"])),
-                link("Test", "test"),
+                primary("Start chat", json!(["compose"])),
+                button(format!("{} in review", self.p["waiting"]), json!(["queue"])),
             ])
         } else {
             line(vec![primary("Start chat", json!(["compose"]))])
@@ -625,6 +629,9 @@ impl Ui<'_> {
             media.push(link("MMS attachments", "media"));
         }
         n.splice(3..3, media);
+        if let Ok(case)=self.query("SELECT case_id FROM kw_events WHERE mid=? AND case_id>0",json!([id])){
+            if case[0].is_array(){n.insert(3,button("View spam report",json!(["kwReport",case[0][0]])));}
+        }
         let automatic = flag(&self.p["auto"]) && source != "Sent";
         if automatic {
             n.push(output());

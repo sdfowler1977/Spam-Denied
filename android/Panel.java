@@ -223,7 +223,7 @@ public class Panel extends Activity {
   }
   void saveText(String name,String text){
     textOut=text;
-    startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json").putExtra(Intent.EXTRA_TITLE,name),49);
+    startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(name.endsWith(".txt")?"text/plain":"application/json").putExtra(Intent.EXTRA_TITLE,name),49);
   }
   String displayName(Uri uri){
     try(android.database.Cursor q=getContentResolver().query(uri,new String[]{android.provider.OpenableColumns.DISPLAY_NAME},null,null,null)){
@@ -1493,7 +1493,7 @@ public class Panel extends Activity {
     if(k==49){
       if(result==RESULT_OK&&data!=null&&data.getData()!=null)safe(()->{
         try(java.io.OutputStream out=getContentResolver().openOutputStream(data.getData(),"wt")){out.write(textOut.getBytes("UTF-8"));}
-        textOut="";toast("Automations exported");
+        textOut="";toast("File saved");
       });
       return;
     }

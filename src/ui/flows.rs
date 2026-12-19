@@ -187,6 +187,7 @@ impl Ui<'_> {
                     note(format!("{} automation(s) · {} scheduled{}{}", flows.len(), num(&timers[0][0]), if e["paused"] == true { " · paused" } else { "" }, if e["dry"] == true { " · dry run" } else { "" })),
                     check("autoPaused", "Pause all automations", e["paused"] == true, json!(["autoPref", "paused"])),
                     check("autoDry", "Dry run · journal what would be sent, send nothing", e["dry"] == true, json!(["autoPref", "dry"])),
+                    link("Keyword replies and spam reports","kwHome"),
                     primary("New automation", json!(["autoGallery"])),
                 ];
                 n.push(button("Built-in filter · always on

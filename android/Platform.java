@@ -76,7 +76,7 @@ final class Platform {
     date.set(Calendar.MILLISECOND,0);
     JSONObject configured=j(),stored=j();
     JSONObject out=j("filters",filters(),"configured",configured,"stored",stored,
-        "receive",c.granted("RECEIVE_SMS"),"read",c.granted("READ_SMS"),"send",c.granted("SEND_SMS"),
+        "contactsReadable",c.granted("READ_CONTACTS"),"receive",c.granted("RECEIVE_SMS"),"read",c.granted("READ_SMS"),"send",c.granted("SEND_SMS"),
         "listening",c.listening(),"alerts",c.getSystemService(NotificationManager.class).areNotificationsEnabled(),
         "primary",Delivery.primary(c),"mms",MmsText.enabled(c),"connection",Models.connection(),
         "route",Models.autoRoute(),"abi",Build.SUPPORTED_ABIS[0],"cpu",Runtime.getRuntime().availableProcessors(),

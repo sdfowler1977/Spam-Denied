@@ -1926,3 +1926,124 @@ fn background_provider_is_opt_in_and_matches_saved_identity() {
     apply_schema(&db,12);
     assert_eq!(db.query_row("SELECT attempts FROM replies WHERE response='draft' AND due=900",[],|r|r.get::<_,i64>(0)).unwrap(),0);
 }
+
+fn kw_enable(p:&Phone,id:i64,changes:V) {
+    let screen=p.screen(json!(["kwEdit",id]),json!({}),json!({}),json!({})).unwrap();
+    let mut form=json!({"enabled":true,"reply":true,"quiet":true,"skipContacts":true});
+    for f in all(&screen["effects"],"edit") {form[s(&f[1])]=f[3].clone();}
+    for(k,v)in changes.as_object().unwrap(){form[k]=v.clone();}
+    p.screen(json!(["kwSave",id]),json!({}),json!({}),form).unwrap();
+}
+
+fn kw_arrive(p:&Phone,text:&str,t:i64)->i64 {
+    let id=p.text(ALICE,text,t,"SMS",4);
+    p.exec("INSERT INTO delivery VALUES(?,0)",&json!([id]));
+    p.exec("UPDATE messages SET seen=0 WHERE id=?",&json!([id]));
+    p.calls.borrow_mut().clear();
+    p.background(json!(["finish",id]),json!({"now":t,"primary":true,"hold":true,"keywordOnly":true,"engine":{}}));
+    id
+}
+
+#[test]
+fn keyword_presets_silence_junk_and_continue_without_another_keyword() {
+    for (id,body,goal) in [(1,"Need to REFINANCE?","NMLS"),(2,"Low cost health-coverage","NPN"),(2,"Obamacare enrollment","NPN"),(3,"We’re in your neighborhood tomorrow!","contractor")] {
+        let p=Phone::new();
+        kw_enable(&p,id,json!({}));
+        p.text(ALICE,"private earlier message",20,"SMS",0);
+        let mid=kw_arrive(&p,body,10000);
+        assert_eq!(queued(&p,ALICE),1);
+        assert!(!p.calls.borrow().iter().any(|r|matches!(s(&r[0]),"alert"|"publish"|"engineSend")));
+        let settings=json!({"now":10010,"cooldownSec":0,"connection":"Server · Queen","backgroundReply":"Server · Queen","visible":false});
+        let job=json!([ALICE,mid,0,""]);
+        let prompt=p.background(json!(["step",job,null]),settings.clone());
+        assert_eq!(prompt[0],"Server · Queen");
+        assert!(s(&prompt[1]).contains(goal)&&!s(&prompt[1]).contains("private earlier message"),"{prompt}");
+        p.background(json!(["step",job,r#"["Who is the provider?","What company are you with?"]"#]),settings.clone());
+        let mut sends=0;
+        delivery::work(&json!({"action":["step",[ALICE,mid,0,"Who is the provider?"]],"now":10015,"cooldownSec":0}),
+            &mut |e| Ok(match s(&e[0]){
+                "query"=>p.sql(s(&e[1]),&e[2]),
+                "exec"=>{p.exec(s(&e[1]),&e[2]);V::Null},
+                "send"=>{sends+=1;json!(p.text(ALICE,s(&e[2]),10015,"Sent",0))},
+                _=>json!(false)
+            })).unwrap();
+        assert_eq!(sends,1);
+        let mid2=kw_arrive(&p,"Our company is Sample Agency.",10030);
+        assert!(!p.calls.borrow().iter().any(|r|r[0]=="alert"));
+        let job2=json!([ALICE,mid2,0,""]);
+        let next=p.background(json!(["step",job2,null]),json!({"now":10031}));
+        assert!(s(&next[1]).contains(body)&&s(&next[1]).contains("Sample Agency")&&s(&next[1]).contains("Who is the provider?"));
+        p.background(json!(["step",job2,r#"["DONE","Finished"]"#]),json!({"now":10032}));
+        assert_eq!(queued(&p,ALICE),0);
+        p.screen(json!(["kwExport",1]),json!({}),json!({"now":10040}),json!({})).unwrap();
+        let log=p.calls.borrow();
+        let report=log.iter().find(|r|r[0]=="saveText").unwrap();
+        assert!(s(&report[2]).contains("Complete")&&s(&report[2]).contains("Sample Agency")&&s(&report[2]).contains("AI outgoing"));
+    }
+}
+
+#[test]
+fn keyword_exceptions_keep_alerts_and_suppress_automatic_reply() {
+    for changes in [json!({"except":"school fundraiser"}),json!({"numbers":"(702) 555-0101"})] {
+        let p=Phone::new();
+        kw_enable(&p,3,changes);
+        kw_arrive(&p,"School fundraiser - tree trimming",2000);
+        assert!(p.calls.borrow().iter().any(|r|r[0]=="alert"));
+        assert_eq!(queued(&p,ALICE),0);
+        assert_eq!(p.sql("SELECT count(*) FROM kw_cases",&json!([])),json!([[0]]));
+    }
+}
+
+#[test]
+fn keyword_rule_stop_and_expiry_recheck_the_delayed_send() {
+    for stop in [true,false] {
+        let p=Phone::new();
+        kw_enable(&p,1,json!({"hours":"1"}));
+        let id=kw_arrive(&p,"Mortgage options",2000);
+        let job=json!([ALICE,id,0,""]);
+        p.background(json!(["step",job,r#"["Who is this?","Company name?"]"#]),json!({"now":2001}));
+        if stop {p.screen(json!(["kwStop",1]),json!({}),json!({}),json!({})).unwrap();}
+        p.background(json!(["step",[ALICE,id,0,"Who is this?"]]),json!({"now":if stop {18000}else{4000000}}));
+        assert!(!p.calls.borrow().iter().any(|r|r[0]=="send"));
+    }
+}
+
+#[test]
+fn keyword_custom_rules_record_only_and_unknown_scope() {
+    let p=Phone::new();
+    kw_enable(&p,0,json!({"title":"Local sales","terms":"tree trimming, roofing","reply":false}));
+    assert_eq!(p.sql("SELECT id FROM kw_rules",&json!([])),json!([[4]]));
+    kw_arrive(&p,"Roofing estimate",1000);
+    assert_eq!(queued(&p,ALICE),0);
+    assert!(!p.calls.borrow().iter().any(|r|r[0]=="alert"));
+    let id=p.text(BOB,"Hello there",1100,"SMS",0);
+    p.exec("INSERT INTO delivery VALUES(?,0)",&json!([id]));
+    p.background(json!(["finish",id]),json!({"keywordOnly":true}));
+    assert_eq!(queued(&p,BOB),0);
+}
+
+#[test]
+fn keyword_case_stays_quiet_after_reaching_configured_limit_and_honors_stop() {
+    for reason in ["Sender opted out","Keyword case reply limit reached"]{
+        let p=Phone::new();
+        kw_enable(&p,2,json!({"limit":"1"}));
+        kw_arrive(&p,"Health insurance today?",10000);
+        let sent=p.text(ALICE,"What is your company name?",11000,"Sent",0);
+        p.exec("INSERT INTO kw_events VALUES(?,1)",&json!([sent]));
+        p.exec("DELETE FROM replies",&json!([]));
+        kw_arrive(&p,if reason=="Sender opted out"{"STOP"}else{"Sample agency"},12000);
+        assert_eq!(queued(&p,ALICE),0);
+        assert!(!p.calls.borrow().iter().any(|x|x[0]=="alert"));
+        assert!(p.calls.borrow().iter().any(|x|x[0]=="aiNote" && x[2]==reason));
+    }
+}
+
+#[test]
+fn keyword_controls_visible_in_junk_and_compose_survives_pending_reviews(){
+    let p=Phone::new();
+    let view=p.main(json!({"page":"Junk"}),json!({"waiting":3})).to_string();
+    for text in ["Spam reports","Keyword replies","Start chat","3 in review"]{assert!(view.contains(text),"{view}")}
+    let dispatch=include_str!("../../android/DispatchJob.java");
+    let lists=include_str!("../../android/Lists.java");
+    assert!(dispatch.contains("ENGINE=3104") && !lists.contains("3104"));
+}

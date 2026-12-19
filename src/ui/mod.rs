@@ -11,6 +11,7 @@ mod threads_tests;
 mod flows;
 mod history;
 mod inbox;
+mod keywords;
 mod menu;
 pub(crate) mod ai_contacts;
 mod parity;
@@ -164,6 +165,7 @@ impl Ui<'_> {
     fn act(&mut self, a: &V) -> Result {
         let which = s(&a[0]);
         match which {
+            x if x.starts_with("kw") => self.keywords(a)?,
             "confirmed" => {
                 self.close(1);
                 self.act(&a[1])?;

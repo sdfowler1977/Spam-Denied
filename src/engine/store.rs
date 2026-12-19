@@ -226,6 +226,10 @@ impl Rt<'_, '_> {
             self.journal(&key, "", "consent", if c == "out" { "opted out; automations stop for this conversation" } else { "opted back in" })?;
             return Ok(json!({"status":"consent","state":c}));
         }
+        // Keyword cases already have a reply owner. Consent and timer cancellation above still run.
+        if !self.rows("SELECT 1 FROM kw_events WHERE mid=?", json!([id]))?.is_empty() {
+            return Ok(json!({"status":"keyword rule"}));
+        }
         // C7/C8: descriptive tags and memory.
         let mut st = self.state(&key)?;
         if !st.is_object() {

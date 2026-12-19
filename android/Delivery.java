@@ -80,7 +80,7 @@ public final class Delivery extends BroadcastReceiver {
   static void sendNow(Context c,String number,String body,int sub,JSONArray auto)throws Exception{
     submitSms(c,number,body,sub,auto,-1);
   }
-  static void submitSms(Context c,String number,String body,int sub,JSONArray auto,long retry)throws Exception{
+  static long submitSms(Context c,String number,String body,int sub,JSONArray auto,long retry)throws Exception{
     invoke("compose_check","number",number);
     number=DispatchJob.norm(number);
     boolean owner = primary(c);
@@ -143,6 +143,7 @@ public final class Delivery extends BroadcastReceiver {
       if (parts.size() == 1)
         sm.sendTextMessage(number, null, body, callbacks.get(0), deliveries == null ? null : deliveries.get(0));
       else sm.sendMultipartTextMessage(number, null, parts, callbacks, deliveries);
+      return id;
     } catch (Exception e) {
       finish(c, id, uri, false);
       throw e;

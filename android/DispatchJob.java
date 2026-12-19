@@ -12,7 +12,7 @@ import static local.filter.Core.*;
 // Android storage, alarm and telephony boundary. Rust selects the disposition,
 // reply permission, rate limits, prompt and accepted output.
 public final class DispatchJob extends JobService {
-  static final int DELIVERY=3101, REPLY=3102, ENGINE=3103;
+  static final int DELIVERY=3101, REPLY=3102, ENGINE=3104;
   static final ExecutorService sms=Executors.newSingleThreadExecutor();
   static String norm(String n)throws Exception{return (String)invoke("normalize","number",n);}
 
@@ -28,6 +28,8 @@ public final class DispatchJob extends JobService {
       JSONArray categories=new JSONArray();
       for(int i=0;i<5;i++)categories.put(p.getBoolean("aiCat"+i,i==0));
       packet.put("aiCats",categories);
+      packet.put("keywordOnly",on("keywordOnly"));
+      packet.put("contactsReadable",c.checkSelfPermission(android.Manifest.permission.READ_CONTACTS)==0);
       packet.put("visible",Smart.visible);
       packet.put("backgroundReply",get("backgroundReply"));
       JSONObject result=new JSONObject("{\"data\":"+dispatch(packet.toString())+"}");
@@ -70,8 +72,7 @@ public final class DispatchJob extends JobService {
         case "aiNote":status(c,r.getString(1),r.getString(2));break;
         case "send":
           status(c,r.getString(1),"Submitting SMS");
-          Delivery.sendNow(c,r.getString(1),r.getString(2),p.getInt("defaultSim",-1),r);
-          break;
+          return Delivery.submitSms(c,r.getString(1),r.getString(2),p.getInt("defaultSim",-1),r,-1);
         // Group (and picture) sends from scheduled sends and automations.
         case "sendMms":{
           if(r.length()>4)Delivery.sendMms(c,r.getJSONArray(1),r.getString(2),r.getLong(3),r.getInt(4));

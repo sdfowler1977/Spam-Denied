@@ -4,6 +4,7 @@ use super::*;
 
 // Every global setting, so settings search can find it: (title, where it lives, action).
 const INDEX: &[(&str, &str, &str, &str)] = &[
+    ("Keyword replies · mortgage, insurance, neighborhood, spam reports", "AI", "kwHome", ""),
     ("Under attack", "Filter › Junk handling", "settingsGroup", "Junk handling"),
     ("Auto-archive new junk", "Filter › Junk handling", "settingsGroup", "Junk handling"),
     ("Keep new junk only in Spam Denied", "Filter › Junk handling", "settingsGroup", "Junk handling"),
@@ -196,6 +197,7 @@ impl Ui<'_> {
                         ]),
                         row("Filter", f, json!(["threadGroup", "Filter"])),
                         row("Message", m, json!(["threadGroup", "Message"])),
+                        row("Keyword replies", "Global rules and spam reports".into(), json!(["kwHome"])),
                         row("AI", ai, json!(["threadGroup", "AI"])),
                         row("Automations", "Follow-ups, takeover and what automations remember".into(), json!(["autoThread", thread])),
                         row("Media, files & links", "Photos, documents and links in this conversation".into(), json!(["threadMedia", thread])),
@@ -220,6 +222,7 @@ impl Ui<'_> {
                         ),
                         row("Filter", f, json!(["settingsGroup", "Filter"])),
                         row("Message", m, json!(["settingsGroup", "Message"])),
+                        row("Keyword replies", "Silent screening and spam reports".into(), json!(["kwHome"])),
                         row("AI", ai, json!(["settingsGroup", "AI"])),
                         row("Automations", "Keyword replies, menus, follow-ups, away messages and more".into(), json!(["automations"])),
                         note("Open a conversation and use its menu for settings that apply to that conversation only."),
@@ -328,6 +331,7 @@ impl Ui<'_> {
                     ],
                     "Data & diagnostics" => vec![link("Data & history", "data"), link("Diagnostics", "diagnostics")],
                     "AI" => vec![
+                        link("Keyword replies and spam reports","kwHome"),
                         json!(["button", "AI responses", ["settingsGroup", "AI responses"], false]),
                         json!(["button", "Category handling", ["settingsGroup", "Category handling"], false]),
                         link("Models", "models"),

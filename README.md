@@ -31,11 +31,19 @@ Open **Settings → Calls and spam lists → Choose screening app** to grant the
 
 ## Replies
 
-Inside a conversation, the AI button chooses Off, Draft only or Auto-reply for that number. This does not need the default SMS role. Turning Auto-reply on answers the newest unanswered text right away. **Reply now** answers on demand. The line above the composer shows the AI status: Generating reply…, Reply sent, Skipped: reason, Paused: reason, or Failed: reason. Replies wait a randomized 5–15 seconds, with at least one minute between sends. **Settings → AI replies → AI replies in a row** sets how many replies are sent before the AI pauses for you (1, 3, 5, 10 or unlimited, default 3). Replying yourself resets the count and leaves the AI on, unless **Turn AI off when I reply myself** is enabled. **Suggest reply** offers up to three options; tapping one fills the editor.
+These changes are in source. The bundled 0.01.016 APK predates them.
 
-Automatic replies require the SMS role, the latest eligible incoming message and an unchanged conversation setting. Alerts, suspected scams, short codes, alphanumeric IDs and opt-out messages are excluded. Review drafts before enabling automatic replies. A small model can echo questions or make up details. Invalid results are recorded in Diagnostics without sending. Models may make mistakes. Carrier and provider charges may apply.
+Open **Settings → AI → AI responses → Background replies** to check SMS receive and send permissions, power settings and wake-up access. Choose the categories the AI may answer, including Junk if desired. Global and per-contact switches, exclusions, cooldowns, reply limits and optional sensitive-message rules still apply. Spam Denied can receive a copy and send SMS without the default role. Choose it as default for inbox quarantine and carrier MMS.
 
-On-device suggestions use eligible local text. Selecting a configured provider shares a masked transcript and goal, up to ten messages for the agent. Masking reduces exposure of common phone numbers, email addresses and links. Names and other private details may remain. Reconfigure the conversation if you change the provider. The command-line MCP tool `draft_reply` and A2A operation of the same name prepare prompts or validate a supplied answer using caller-provided rows. They cannot send from the phone.
+- **Phone API** uses AICore. Check device model in Models to see the name when available. If Android denies background use, the pending reply resumes on opening the app.
+- **External API** uses the provider and model selected for the conversation. Changing the connection requires reselecting it.
+- **Both** uses the phone while open and the specified external model in the background. The global background choice affects conversations following global settings. Choose a model in each custom conversation under **Change AI mode and goal**. The Copilot picker also controls new directions. Background filtering has separate controls.
+
+External replies can share recent messages, attachment text, instructions and enabled tone examples from other conversations. The optional mask reduces exposure of phone numbers, links and email addresses. External suggestions always apply the mask. Names and other personal details may remain. **Suggest replies** fills the composer for manual sending. **Draft only** prepares a draft. **Auto-reply** can answer the latest unanswered incoming text immediately when enabled. Carrier and provider charges may apply.
+
+Tap **View full message** for selectable text and the message’s own attachments. Tap a failed message’s retry control to resubmit it. A network submission does not prove recipient delivery. Temporary model errors retry up to four times with increasing delays. SMS submission is never retried automatically.
+
+The command-line MCP tool `draft_reply` and A2A operation of the same name prepare prompts or validate a supplied answer using caller-provided rows. They cannot send from the phone.
 
     {"op":"draft_reply","rows":[["INCOMING","Lunch tomorrow?"],["OUTGOING","When?"],["INCOMING","Noon?"]],"remote":true}
 
@@ -67,7 +75,7 @@ Use **Model server** to save a compatible chat endpoint and the case-sensitive a
 | --- | --- |
 | Phone only (initial) | Local classifier and optional AICore only. |
 | Fallback | Ask the selected model when AICore is disabled, unavailable or unsure. |
-| Parallel | Request independent decisions from both models. Conflicting evidence keeps the message visible. |
+| Both | Request independent decisions from both models. Conflicting evidence keeps the message visible. |
 
 Enabling server review allows automatic requests for new eligible messages. Each request includes the message text with common links, phone numbers, longer number strings and email addresses masked, plus an indication of prior replies. Remaining words can still identify people. The sender field and conversation history are excluded. Switching to **Phone only**, selecting **Local only** in Models or changing the preferred connection disables the previous routing authorization. No endpoint or key is built into the APK.
 
@@ -101,9 +109,9 @@ Choose **Settings → Models**. AICore availability and the reported model name 
 
 | Mode | What happens when you tap Ask |
 | --- | --- |
-| Device first (default) | AICore answers when available. On failure you get offline help and, if configured, a preview for the preferred provider. |
-| Second opinion | AICore runs first. The provider preview includes the local answer for comparison. If AICore fails, only the current question and selected text are included with the instructions. |
-| Local only | AICore or the offline guide handles the question. Provider preview and sending are disabled. |
+| Phone API first (default) | AICore answers when available. On failure you get offline help and, if configured, a preview for the preferred provider. |
+| Both - preview external review | AICore runs first. The provider preview includes the local answer for comparison. If AICore fails, only the current question and selected text are included with the instructions. |
+| Phone API only | AICore or the offline guide handles the question. Provider preview and sending are disabled. |
 
 Save the exact model ID and your own API key to select the preferred provider. OpenAI supports Responses and Chat Completions. Anthropic uses Messages. Each preview shows the destination, model and exact prompt. Close the preview to stay local. Tap **Send to** for manual questions. Automatic message review and built-in connection tests use the settings above. Message text can contain sensitive data even when the sender field is omitted.
 

@@ -185,7 +185,7 @@ fn review_modes_apply_only_to_the_selected_connection() {
         p.clone(),
         json!(["running"]),
     );
-    let act = button_action(&page["view"]["effects"], "Parallel").unwrap();
+    let act = button_action(&page["view"]["effects"], "Both").unwrap();
     assert_eq!(act, json!(["route", "both", "Configured model"]));
     let changed = ui(act.clone(), json!({}), p, json!([true, "running"]));
     assert_eq!(changed["calls"][0], act);

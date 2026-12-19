@@ -25,6 +25,11 @@ public final class DispatchJob extends JobService {
           "strict",on("strictArea"),"override",on("manualOverride"),"sensitive",p.getBoolean("aiSensitive",false),"instructions",p.getString("aiInstructions",""),"learnTone",p.getBoolean("aiLearnTone",true),"toneNotes",p.getString("aiTone",""),"mask",p.getBoolean("aiMask",false),"limit",p.getInt("aiMaxReplies",3),"cooldownSec",p.getInt("aiCooldownSec",60),"areas",filters().optBoolean("areas",true),"connection",Models.connection(),
           "now",System.currentTimeMillis(),"jitter",ThreadLocalRandom.current().nextInt(10001),
           "engine",new JSONObject(p.getString("engine","{}")),"zone",java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis())/60000);
+      JSONArray categories=new JSONArray();
+      for(int i=0;i<5;i++)categories.put(p.getBoolean("aiCat"+i,i==0));
+      packet.put("aiCats",categories);
+      packet.put("visible",Smart.visible);
+      packet.put("backgroundReply",get("backgroundReply"));
       JSONObject result=new JSONObject("{\"data\":"+dispatch(packet.toString())+"}");
       Object data=result.get("data");
       if(data instanceof JSONObject&&((JSONObject)data).has("error"))throw new Exception(((JSONObject)data).getString("error"));
@@ -63,7 +68,10 @@ public final class DispatchJob extends JobService {
         }
         case "schedule":schedule(c);break;
         case "aiNote":status(c,r.getString(1),r.getString(2));break;
-        case "send":Delivery.sendNow(c,r.getString(1),r.getString(2));break;
+        case "send":
+          status(c,r.getString(1),"Submitting SMS");
+          Delivery.sendNow(c,r.getString(1),r.getString(2),p.getInt("defaultSim",-1),r);
+          break;
         // Group (and picture) sends from scheduled sends and automations.
         case "sendMms":{
           if(r.length()>4)Delivery.sendMms(c,r.getJSONArray(1),r.getString(2),r.getLong(3),r.getInt(4));
@@ -155,7 +163,7 @@ public final class DispatchJob extends JobService {
   }
   // Serializes the delivery and reply drains so an alarm and a job that both fire
   // never process the same queued reply at the same time.
-  static final Object DRAIN=new Object();
+  static final Object DRAIN=new Object(), DELIVERY_DRAIN=new Object();
 
   static PendingIntent wake(Context c,int id){
     String kind=id==DELIVERY?"delivery":"reply";
@@ -168,7 +176,7 @@ public final class DispatchJob extends JobService {
       AlarmManager am=c.getSystemService(AlarmManager.class);
       ComponentName service=new ComponentName(c,DispatchJob.class);
       for(int id:new int[]{DELIVERY,REPLY}){
-        JSONArray q=query(id==DELIVERY?"SELECT deadline FROM delivery ORDER BY deadline LIMIT 1":"SELECT due FROM replies ORDER BY due LIMIT 1");
+        JSONArray q=query(id==DELIVERY?"SELECT deadline FROM delivery ORDER BY deadline LIMIT 1":"SELECT due FROM replies WHERE due>=0 ORDER BY due LIMIT 1");
         PendingIntent pi=wake(c,id);
         if(q.length()==0){
           if(am!=null)am.cancel(pi);
@@ -204,16 +212,16 @@ public final class DispatchJob extends JobService {
 
   // Runs every due delivery, or the next due reply step. Safe to call from the job and the alarm.
   static void drain(Context c,boolean delivery){
-    synchronized(DRAIN){
+    synchronized(delivery?DELIVERY_DRAIN:DRAIN){
       try{
         init(c);
         String now=String.valueOf(System.currentTimeMillis());
-        JSONArray list=query(delivery?"SELECT id FROM delivery WHERE deadline<=?":"SELECT phone,id,generation,response FROM replies WHERE due<=? ORDER BY due LIMIT 1",now);
+        JSONArray list=query(delivery?"SELECT id FROM delivery WHERE deadline<=?":"SELECT phone,id,generation,response,due,attempts FROM replies WHERE due>=0 AND due<=? ORDER BY due LIMIT 1",now);
         for(int i=0;i<list.length();i++){
           JSONArray j=list.getJSONArray(i);
           if(delivery){finishMessage(c,j.getLong(0));continue;}
           try{reply(c,j);}catch(Exception e){error(c,e);}
-          finally{db.execSQL("DELETE FROM replies WHERE id=? AND generation=? AND response=?",new Object[]{j.getLong(1),j.getLong(2),j.getString(3)});}
+          finally{db.execSQL("DELETE FROM replies WHERE phone=? AND id=? AND generation=? AND response=? AND due=?",new Object[]{j.getString(0),j.getLong(1),j.getLong(2),j.getString(3),j.getLong(4)});}
         }
       }catch(Exception e){error(c,e);}
       finally{schedule(c);}
@@ -223,7 +231,7 @@ public final class DispatchJob extends JobService {
   // Automation timers: JobScheduler always; an exact alarm too when the user allowed exact alarms.
   static void rearm(Context c){
     // Alarms do not survive a reboot or app update; re-arm pending deliveries and replies too.
-    sms.execute(()->{try{init(c);change(c,a("rearmScheduled"));schedule(c);}catch(Exception ignored){}});
+    try{init(c);schedule(c);change(c,a("rearmScheduled"));}catch(Exception e){error(c,e);}
   }
   static void engineAt(Context c,long due){
     long delay=Math.max(0,due-System.currentTimeMillis());
@@ -231,7 +239,7 @@ public final class DispatchJob extends JobService {
       .setMinimumLatency(delay).setOverrideDeadline(delay+60000).build();
     if(c.getSystemService(JobScheduler.class).schedule(info)!=JobScheduler.RESULT_SUCCESS)error(c,new Exception("Automation scheduler unavailable"));
     AlarmManager am=c.getSystemService(AlarmManager.class);
-    if(am!=null&&am.canScheduleExactAlarms())
+    if(am!=null&&(Build.VERSION.SDK_INT<31||am.canScheduleExactAlarms()))
       am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,due,PendingIntent.getBroadcast(c,ENGINE,new Intent(c,Alarm.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT));
   }
   static void engineRun(Context c){
@@ -259,21 +267,13 @@ public final class DispatchJob extends JobService {
   }
   static String model(Context c,JSONArray input)throws Exception{
     String route=input.getString(0),prompt=input.getString(1);
-    if(route.isEmpty()){
-      try{return Models.local(c,prompt,400);}
-      catch(Exception blocked){
-        if(!Models.backgroundBlocked(blocked))throw blocked;
-        String saved=Models.savedProvider();
-        if(saved.isEmpty())throw new Exception("On-device AI is blocked by Android in the background — configure Queen or another remote model in Settings -> AI -> Models for background replies.");
-        return Models.request(saved,get("model"+saved),on("responses"),prompt,false,"*",true);
-      }
-    }
+    if(route.isEmpty())return Models.local(c,prompt,400);
     String provider=get("preferred");
-    return Models.request(provider,get("model"+provider),on("responses"),prompt,false,route,true);
+    return Models.request(provider,get("model"+provider),on("responses"),prompt,false,route,input.optBoolean(2,true));
   }
   // Per-conversation AI status the thread screen shows: generating, scheduled, sent or failed with a reason.
   static void status(Context c,String phone,String text){
-    p.edit().putString("ai:"+phone,java.text.DateFormat.getTimeInstance(3).format(new java.util.Date())+" · "+text).apply();
+    p.edit().putString("ai:"+phone,java.text.DateFormat.getTimeInstance(3).format(new java.util.Date())+" - "+text).apply();
     refresh(c);
   }
   private static void reply(Context c,JSONArray job)throws Exception{
@@ -281,15 +281,31 @@ public final class DispatchJob extends JobService {
     try{
       Object prompt=change(c,a("step",job));
       if(prompt instanceof JSONArray){
-        status(c,phone,"Generating reply…");
-        String answer=model(c,(JSONArray)prompt);
-        change(c,a("step",job,answer));
-        JSONArray left=query("SELECT response FROM replies WHERE phone=? AND response<>''",phone);
-        status(c,phone,left.length()>0?"Reply ready, sending shortly":"Reply done");
-      }else if(!job.getString(3).isEmpty())status(c,phone,"Reply sent");
+        JSONArray request=(JSONArray)prompt;
+        String route=request.getString(0);
+        String label=route.isEmpty()?"Phone API":("External API - "+get("model"+get("preferred")));
+        status(c,phone,label+" generating reply");
+        String answer;
+        try { answer=model(c,request); }
+        catch(Exception e){
+          boolean paused=Models.backgroundBlocked(e);
+          boolean temporary=e instanceof Models.Temporary || e instanceof java.net.SocketException
+              || e instanceof java.net.SocketTimeoutException || e instanceof java.net.UnknownHostException
+              || e.getCause() instanceof TimeoutException;
+          long delay=e instanceof Models.Temporary ? ((Models.Temporary)e).retryMs : 0;
+          if((paused || temporary) && Boolean.TRUE.equals(change(c,a("deferModel",job,paused?"foreground":"retry",delay))))return;
+          throw e;
+        }
+        Object result=change(c,a("step",job,answer));
+        if(result instanceof String)status(c,phone,label+" - "+result);
+      }
     }catch(Exception e){
       String why=e.getMessage();
-      status(c,phone,"Failed: "+(why==null||why.isEmpty()?e.getClass().getSimpleName():why));
+      boolean sending=!job.getString(3).isEmpty();
+      if(why==null||why.isEmpty())why=e.getClass().getSimpleName();
+      if(sending && why.contains("getGroupIdLevel1"))why="Phone denied SIM access. Check the default SMS SIM.";
+      if(sending && c.checkSelfPermission(android.Manifest.permission.SEND_SMS)!=0)why="Allow Send SMS under Background replies.";
+      status(c,phone,(sending?"SMS not submitted - ":"Failed: ")+why);
       throw e;
     }
     refresh(c);

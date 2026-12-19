@@ -381,7 +381,7 @@ impl Ui<'_> {
             let status = if out {
                 match s(&m[5]) {
                     "Sending" => "Sending…",
-                    "Send failed" => "Not sent",
+                    why if why=="Send failed" || why.starts_with("Not sent") => "Not sent",
                     _ if delivered => "Delivered",
                     _ if Some(i) == last_out => "Sent",
                     _ => "",
@@ -407,8 +407,8 @@ impl Ui<'_> {
             let chosen = self.nav["selected"] == m[8] || sel_list.iter().any(|x| x == &m[8]);
             let ents = crate::entities::detect_json(s(&m[1]), now, zone);
             let atts = att_map.remove(&mid).unwrap_or_default();
-            let failed = out && s(&m[5]) == "Send failed";
-            n.push(json!(["bubble", m[1], m[3], out, m[2], ["select", m[8]], status, chosen, ents, atts, starred, failed, m[8]]));
+            let failed = out && (s(&m[5]) == "Send failed" || s(&m[5]).starts_with("Not sent"));
+            n.push(json!(["bubble", m[1], m[3], out, m[2], ["select", m[8]], status, chosen, ents, atts, starred, failed, m[8], ["View full message", ["view", m[8]]]]));
         }
         if let Ok(srows) = self.query("SELECT id,body,due FROM scheduled_sends WHERE phone=? AND status='pending' ORDER BY due", json!([who])) {
             for sr in items(&srows) {
@@ -546,14 +546,17 @@ impl Ui<'_> {
             json!(["stack", [output(), composer]])
         } else if sms_thread {
             let cfg = self.call(json!(["agentRead", thread]))?;
-            let on = cfg[0] != "OFF";
-            let status = if on { self.call(json!(["aiStatus", thread]))? } else { json!("") };
+            let status = self.call(json!(["aiStatus", thread]))?;
+            let on = (cfg[0] != "OFF" || !s(&status).is_empty()) && self.ai_blocked(&thread).is_none();
             let actions = if on {
-                line(vec![
-                    note(if s(&status).is_empty() { "AI is on".to_owned() } else { format!("AI  ·  {}", s(&status)) }),
+                let model = if cfg[0]=="OFF" && !s(&self.p["backgroundReply"]).is_empty() {
+                    phone::route_label(&self.p,&format!("both|{}",s(&self.p["backgroundReply"])))
+                } else { phone::route_label(&self.p, s(&cfg[2])) };
+                let info = if s(&status).is_empty() { format!("AI is on - {model}") } else { format!("{model}  -  {}", s(&status)) };
+                json!(["stack", [note(info), line(vec![
                     button("AI Copilot", json!(["copilot", thread])),
                     button(if s(&status).contains("Failed") { "Retry" } else { "Reply now" }, json!(["replyNow", thread])),
-                ])
+                ])]])
             } else {
                 line(vec![
                     primary("AI Copilot", json!(["copilot", thread])),
@@ -606,9 +609,22 @@ impl Ui<'_> {
             button("Suggest rule", json!(["suggest", m])),
             button("Ask about this message", json!(["ask", m])),
         ];
-        if source == "MMS" || m[0] == "Carrier" {
-            n.insert(3, link("MMS attachments", "media"))
+        let attachments = self.query(
+            "SELECT name,mime,text,path FROM attachments WHERE message_id=? ORDER BY id",
+            json!([id]),
+        )?;
+        let mut media = vec![];
+        for row in items(&attachments) {
+            media.push(button(format!("Open {} ({})", s(&row[0]), s(&row[1])),
+                json!(["openAttachment", row[3], row[1]])));
+            if !s(&row[2]).is_empty() {
+                media.push(label(s(&row[2]), 16, "select"));
+            }
         }
+        if media.is_empty() && (source == "MMS" || m[0] == "Carrier") {
+            media.push(link("MMS attachments", "media"));
+        }
+        n.splice(3..3, media);
         let automatic = flag(&self.p["auto"]) && source != "Sent";
         if automatic {
             n.push(output());
@@ -630,13 +646,6 @@ impl Ui<'_> {
                 n.push(note(format!("Delivery: {}", if delivered { "Delivered" } else { s(&m[5]) })));
             }
             n.push(button(if starred { "Remove star" } else { "Star message" }, json!(["starMessage", id])));
-        }
-        if let Ok(ar) = self.query("SELECT name,mime,text FROM attachments WHERE message_id=?", json!([id])) {
-            for r in items(&ar) {
-                let preview: String = s(&r[2]).chars().take(160).collect();
-                n.push(note(format!("Attachment: {} ({}){}", s(&r[0]), s(&r[1]), if preview.is_empty() { String::new() } else { format!("
-{preview}") })));
-            }
         }
         n.push(button("Forward", json!(["forwardMessage", id])));
         n.push(button("Read aloud", json!(["speak", id])));

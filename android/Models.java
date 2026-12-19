@@ -19,6 +19,10 @@ import org.json.*;
 
 final class Models {
   private static GenerativeModelFutures device;
+  static final class Temporary extends IOException {
+    final long retryMs;
+    Temporary(String message,long retryMs){super(message);this.retryMs=retryMs;}
+  }
 
   static String describe(Throwable failure) {
     Throwable cause = failure;
@@ -79,6 +83,24 @@ final class Models {
   }
 
   static synchronized String local(Context c, String prompt, int tokens) throws Exception {
+    try {
+      return generate(c,prompt,tokens);
+    } catch (TimeoutException e) {
+      throw new IOException("Phone API timed out. Retry with the app open.",e);
+    } catch (ExecutionException e) {
+      if (backgroundBlocked(e)) throw new IOException("Open Spam Denied and tap Retry. Android paused phone AI in the background.",e);
+      if (e.getCause() instanceof GenAiException) {
+        int code=((GenAiException)e.getCause()).getErrorCode();
+        if(code==GenAiException.ErrorCode.PER_APP_BATTERY_USE_QUOTA_EXCEEDED)
+          throw new Temporary("Android paused phone AI for battery usage. Retry later.",300000);
+        if(code==GenAiException.ErrorCode.REQUEST_TOO_LARGE)
+          throw new IOException("Phone model context is full. Shorten the question or instructions.",e);
+      }
+      throw new IOException(describe(e),e);
+    }
+  }
+
+  private static String generate(Context c,String prompt,int tokens) throws Exception {
     String ready = status(c, false);
     if (!ready.equals("Device model ready")) throw new IOException(ready);
     Content.Builder text = new Content.Builder().role(Content.Role.USER);
@@ -87,8 +109,14 @@ final class Models {
         new GenerateContentRequest.Builder(Collections.singletonList(text.build()));
     b.setMaxOutputTokens(tokens);
     b.setTemperature(tokens == 16 ? 0.0f : 0.2f);
-    GenerateContentResponse response =
-        client(c).generateContent(b.build()).get(100, TimeUnit.SECONDS);
+    Future<GenerateContentResponse> pending=client(c).generateContent(b.build());
+    GenerateContentResponse response;
+    try { response=pending.get(100,TimeUnit.SECONDS); }
+    catch (TimeoutException | InterruptedException e) {
+      pending.cancel(true);
+      if(e instanceof InterruptedException)Thread.currentThread().interrupt();
+      throw e;
+    }
     if (response.getCandidates().isEmpty()) throw new IOException("No local answer");
     String reply = response.getCandidates().get(0).getText();
     if (reply == null || reply.trim().isEmpty()) throw new IOException("Empty local answer");
@@ -167,12 +195,6 @@ final class Models {
     return false;
   }
 
-  // The saved remote provider (Queen server, OpenAI, Anthropic), regardless of review mode.
-  static String savedProvider() {
-    String id = get("preferred");
-    return configured(id) ? id : "";
-  }
-
   static String connection() {
     String id=get("preferred");
     if (!configured(id) || get("mode").equals("local")) return "";
@@ -198,9 +220,7 @@ final class Models {
     String key, url;
     synchronized (connections) {
       if (!expected.isEmpty() && !expected.equals(connection())) throw new IOException("Connection changed");
-      // A background fallback (expected "*") may use the saved provider even when review mode is on-device only.
-      if (!"*".equals(expected) && get("mode").equals("local") || !configured(id)) throw new IOException("Provider disabled");
-      if ("*".equals(expected)) expected = "";
+      if (get("mode").equals("local") || !configured(id)) throw new IOException("External API disabled");
       url = id.equals("Server") ? endpoint(get("serverUrl")) : "";
       key = id.equals("Server") && get("key"+id).isEmpty() ? "" : token(id);
     }
@@ -228,9 +248,22 @@ final class Models {
         h.disconnect();
         return request(id,model,responses,prompt,automatic,expected,false);
       }
-      if (h.getResponseCode() != 200)
-        throw new IOException(
-            id + " HTTP " + h.getResponseCode() + " · Check model, key and quota");
+      int code=h.getResponseCode();
+      if (code != 200) {
+        String why;
+        if(code==429){
+          String retry=h.getHeaderField("Retry-After");
+          why=retry!=null && retry.matches("[0-9]{1,6}") ? "Try again in "+retry+" seconds" : "Rate limit or quota reached";
+        }else if(code==401 || code==403)why="Check key and model access";
+        else if(code>=500)why="Server unavailable. Retry later";
+        else why="Check model ID, endpoint and request format";
+        String message=id+" / "+model+" HTTP "+code+" - "+why;
+        if(code==429 || code==408 || code>=500){
+          String retry=h.getHeaderField("Retry-After");
+          throw new Temporary(message,retry!=null && retry.matches("[0-9]{1,6}")?Long.parseLong(retry)*1000:0);
+        }
+        throw new IOException(message);
+      }
       StringBuilder result = new StringBuilder();
       try (Reader r = new InputStreamReader(h.getInputStream(), "UTF-8")) {
         char[] buf = new char[4096];

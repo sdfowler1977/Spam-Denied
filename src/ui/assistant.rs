@@ -14,7 +14,7 @@ impl Ui<'_> {
         for id in PROVIDERS {
             if flag(&self.p["configured"][id]) {
                 n.push(button(
-                    format!("Preview with {id}"),
+                    format!("Preview with External API - {id} / {}", s(&self.p[format!("model{id}")])),
                     json!(["manual", id, m]),
                 ));
             }

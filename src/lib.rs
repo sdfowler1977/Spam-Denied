@@ -10,6 +10,7 @@ pub mod entities;
 mod mms;
 mod outcome;
 mod phone;
+mod sms;
 mod protocol;
 mod records;
 mod review;
@@ -295,6 +296,7 @@ pub fn run(v: &V) -> Result<V, String> {
         return r;
     }
     match s(&v["op"]) {
+        "sms_parts" => return Ok(json!(sms::parts(s(&v["body"])))),
         "compose_check" | "draft_reply" | "reply_policy" | "reply_options" | "normalize" | "carrier_followup"
         | "inbound" | "reputation_request" | "phone_policy" | "feed" | "delivery" => {
             return phone::handle(v)

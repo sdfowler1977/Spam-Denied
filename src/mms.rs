@@ -94,7 +94,7 @@ fn multipart(b: &[u8], mut p: usize) -> Option<V> {
                 m,
                 start,
                 n,
-                String::from_utf8_lossy(&bytes[..n.min(20000)]),
+                String::from_utf8_lossy(bytes),
                 fname
             ]));
         } else if m != "application/smil" && m.contains('/') {
@@ -435,7 +435,7 @@ fn mms_send_request_round_trips_through_the_reader() {
     assert_eq!(&b[at..at + n], b"\xff\xd8JPEGDATA");
     assert!(encode(&json!({"to":["Bank"],"text":"x"}), &[]).is_err());
     assert!(encode(&json!({"to":["+1"],"text":" "}), &[]).is_err());
-    let long = "x".repeat(300);
+    let long = "漢".repeat(7000) + " end";
     let r2 = parse(&{ let mut x = encode(&json!({"to":["+1"],"text":long}), &[]).unwrap(); x[1] = 0x84; x }).unwrap();
     assert_eq!(r2["parts"][0][3], json!(long));
 }

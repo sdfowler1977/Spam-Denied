@@ -116,7 +116,7 @@ impl Ui<'_> {
             let mut ai = super::ai_contacts::AiStore { host: &mut *self.host };
             json!([[ai.on_count()]])
         };
-        let model = if s(&self.p["connection"]).is_empty() { "on-device model".to_owned() } else { s(&self.p["connection"]).to_owned() };
+        let model = format!("Background default - {}", phone::route_label(&self.p, s(&self.p["backgroundReply"])));
         let ai = format!(
             "AI on in {} · {model} · {} in a row · {} cooldown",
             count(num(&ai_on[0][0]), "conversation"),
@@ -142,7 +142,8 @@ impl Ui<'_> {
         let mode = match s(&cfg[0]) { "AUTO_REPLY" => "auto-reply", "DRAFT_ONLY" => "drafts", _ => "off" };
         let limit = self.thread_value(phone, "aiLimit")?;
         let custom_ai = mode != "off" || limit.is_some() || ["manualOverride", "sensitive", "instructions"].iter().any(|k| self.thread_value(phone, k).ok().flatten().is_some());
-        let ai = if custom_ai { format!("Custom for this thread · AI {mode}") } else { "Inherited from global · AI off".to_owned() };
+        let model = phone::route_label(&self.p, s(&cfg[2]));
+        let ai = if custom_ai { format!("Custom for this thread · AI {mode} · {model}") } else { format!("Inherited from global · {model}") };
         Ok((filter, message, ai))
     }
     fn setting(&self, title: &str, custom: Option<&str>, inherited: &str, choices: &[(&str, &str)], key: &str) -> Nodes {
@@ -340,6 +341,7 @@ impl Ui<'_> {
                         let excluded = ai.excluded_keys().len();
                         vec![
                         accent("AI replies"),
+                        link(&format!("Background replies - {}", phone::route_label(&self.p,s(&self.p["backgroundReply"]))),"replyBackground"),
                         json!(["switch", "aiReplies", "AI replies (global)", global_on, ["aiGlobalSet", "aiReplies"]]),
                         note(if global_on { "On: the AI replies automatically to everyone except contacts and numbers switched off." } else { "Off: the AI does not reply to anyone. Your per-contact choices are kept." }),
                         json!(["switch", "aiUnknown", "Reply to unknown numbers", unknown_on, ["aiGlobalSet", "aiUnknown"]]),
@@ -410,12 +412,14 @@ impl Ui<'_> {
                     }
                     "AI" => {
                         let sw = self.ai_thread_switch(&thread)?;
+                        let active=sw[3]==true;
                         n.push(sw);
                         let cfg = self.call(json!(["agentRead", thread]))?;
                         let mode = match s(&cfg[0]) { "AUTO_REPLY" => Some("Auto-reply"), "DRAFT_ONLY" => Some("Draft only"), _ => None };
                         n.extend([
                             accent("AI mode"),
-                            note(match mode { Some(m) => format!("Custom for this thread · {m}"), None => "Inherited from global · Off".to_owned() }),
+                            note(match mode { Some(m) => format!("Custom for this thread · {m}"), None if active => "Inherited from global · Auto-reply".to_owned(), None => "Inherited from global · Off".to_owned() }),
+                            link("Background replies", "replyBackground"),
                             button("Change AI mode and goal", json!(["agent", thread, true])),
                         ]);
                         if mode.is_some() {
@@ -574,7 +578,7 @@ impl Ui<'_> {
             }
             "threadReset" => self.confirm(
                 "Reset to global",
-                "This conversation will use the global settings again: AI off, no sender rule, and global notification, read-aloud and AI limits.",
+                "This restores global settings and removes the sender rule and contact exclusion. Automatic replies may turn on.",
                 json!(["threadResetConfirmed"]),
             ),
             "threadResetConfirmed" => {

@@ -16,6 +16,43 @@ fn copilot_line(who: &str, r: &V) -> String {
         format!("{who}: {}\n{att}", s(&r[0]))
     }
 }
+pub(super) fn route_label(p: &V, route: &str) -> String {
+    if let Some(external) = route.strip_prefix("both|") {
+        return format!("Both - {} here, {} in background", route_label(p,""), route_label(p,external));
+    }
+    if route.is_empty() {
+        let model = s(&p["device"]).strip_prefix("Device model ready · ")
+            .filter(|name| !name.is_empty()).unwrap_or("AICore");
+        return format!("Phone API - {model}");
+    }
+    // Connection identity can include a private endpoint. Show provider and model only.
+    let name = route.split(" · ").take(2).collect::<Vec<_>>().join(" / ");
+    format!("External API - {name}")
+}
+
+fn model_picker(p: &V, cfg: &V) -> V {
+    let connection = s(&p["connection"]);
+    let phone = route_label(p, "");
+    if connection.is_empty() {
+        return note(phone);
+    }
+    let both = format!("both|{connection}");
+    let inherited = cfg[0]=="OFF" && p["backgroundReply"]==connection;
+    let index = if cfg[2]==both || inherited { 2 } else { usize::from(cfg[2]==connection) };
+    choose("replyModel", &[&phone, &route_label(p, connection), &route_label(p,&both)], index)
+}
+
+fn selected_route(fields: &V, connection: &str, expected: &V) -> Result<String> {
+    let index = num(&fields["replyModel"]);
+    if index == 0 {
+        return Ok(String::new());
+    }
+    if connection.is_empty() || expected != connection {
+        return Err("External model changed. Reopen the conversation settings.".into());
+    }
+    Ok(if index == 2 { format!("both|{connection}") } else { connection.to_owned() })
+}
+
 impl Ui<'_> {
     pub(super) fn phone(&mut self, a: &V) -> Result {
         let cmd = s(&a[0]);
@@ -30,10 +67,11 @@ impl Ui<'_> {
         match cmd{
  "welcome"=>self.show("1 / 3   •   Messages",vec![
  accent("SMS screening and direct replies"),
- note("Google RCS chats are unavailable here. Use a compatible app for RCS and sending MMS. With another default app we can only sort a copy."),
+ note("Google RCS chats are unavailable here. Set Spam Denied as default to send MMS. With another default app we can only sort a copy."),
  note("Choose Spam Denied as default to quarantine new junk before inbox delivery. Received and sent SMS sync when access is granted."),
  link(if flag(&self.p["primary"]){"SMS default enabled"}else{"Make default SMS app"},"requestRole"),
  link("Allow message alerts","notification"),
+ link("Background replies and SMS access","replyBackground"),
  button("Allow SMS history",json!(["permission","READ_SMS",46])),
  button("Allow contact matching",json!(["permission","READ_CONTACTS",45])),
  primary("Next · Check 50 messages",json!(["check50"]))]),
@@ -114,18 +152,16 @@ impl Ui<'_> {
  menu::limit_text(self.p["aiMaxReplies"].as_i64().unwrap_or(3)),
  if flag(&self.p["manualOverride"]){" and pauses AI for this conversation"}else{" and keeps AI on"})),
  note("Spam Denied does not need to be your default SMS app for AI replies. It needs SMS receive and send permission.")];
- if !connection.is_empty(){
- n.push(check("peer","Use configured provider",cfg[2]==connection,V::Null));
- n.push(note(format!("When enabled, up to ten recent messages, your goal and your instructions go to {connection}. {}", if flag(&self.p["aiMask"]) { " Numbers, links and emails are hidden from it (AI settings › AI responses)." } else { "" })));
- }else{n.push(note("On-device model only. Configure another provider in Models."))}
+ n.push(accent("Reply model"));
+ n.push(model_picker(&self.p,&cfg));
+ n.push(note("Phone API waits if Android pauses it. Choose both to use the external model while the app is closed. External API sends recent messages, instructions and enabled tone examples to the selected provider."));
  let from_group=a.get(2).and_then(V::as_bool).unwrap_or(false);
  n.push(primary("Save for this thread",json!(["agentSave",dest,connection,from_group])));
  if !s(&cfg[5]).is_empty(){n.push(button("Review draft",json!(["compose",dest,cfg[5]])))}
  self.show("Conversation agent",n)},
  "agentSave"=>{
  let mode=MODES[num(&self.fields["take"]).clamp(0,2) as usize];
- if flag(&self.fields["peer"])&&connection!=a[2]{return Err("Connection changed. Reopen agent settings.".into())}
- let route=if flag(&self.fields["peer"]){connection}else{String::new()};
+ let route=selected_route(&self.fields,&connection,&a[2])?;
  let done=self.call(json!(["agentWrite",dest,mode,self.fields["goal"],route]))?;
  if a.get(3).and_then(V::as_bool).unwrap_or(false){
   self.close(2);
@@ -139,13 +175,15 @@ impl Ui<'_> {
  required(&dest,"Choose a recipient first")?;
  let mut n=vec![];
  if cmd=="suggest_replies"{
+ n.push(note(route_label(&self.p,"")));
  match self.call(json!(["generate",dest,""])){
  Ok(options)=>for opt in items(&options){n.push(button(s(opt),json!(["set","body",opt])))},
  Err(e)=>n.push(note(e))
  }
- if !connection.is_empty(){n.push(button(format!("Request masked suggestions from {connection}"),task(json!(["replyRemote",dest,connection]))))}
+ if !connection.is_empty(){n.push(button(format!("Masked suggestions via {}",route_label(&self.p,&connection)),task(json!(["replyRemote",dest,connection]))))}
  }else{
  if connection.is_empty()||a[2]!=connection{return Err("Connection changed. Reopen the reply editor.".into())}
+ n.push(note(route_label(&self.p,&connection)));
  let options=self.call(json!(["generate",dest,connection]))?;
  for opt in items(&options){n.push(button(s(opt),json!(["set","body",opt])))}
  }
@@ -162,15 +200,19 @@ impl Ui<'_> {
    let who=if s(&r[1])=="Sent"{"Me"}else{name.as_str()};
    ctx_lines.push(copilot_line(who,r));
   }
+  let enabled=self.ai_blocked(&dest).is_none();
   let n=vec![
    accent(format!("Discussing thread with {name}")),
+   model_picker(&self.p,&cfg),
+   link("Background replies and SMS access","replyBackground"),
+   note("Both uses the phone for Ask AI and an external model for background replies. External API shares recent texts, attachment text, questions and enabled tone examples. Phone API stays on this phone."),
    note(if ctx_lines.is_empty(){"No recent messages yet.".to_string()}else{format!("Recent context:\n{}",ctx_lines.join("\n"))}),
-   note(if cfg[0]=="OFF"{"AI auto-reply is currently Off for this thread.".to_string()}else{format!("AI mode: {} · Direction: {}",s(&cfg[0]),if s(&cfg[1]).is_empty(){"default"}else{s(&cfg[1])})}),
+   note(if !enabled{"AI auto-reply is currently Off for this thread.".to_string()}else if cfg[0]=="OFF"{"Auto-reply follows global settings.".to_string()}else{format!("AI mode: {} · Direction: {}",s(&cfg[0]),if s(&cfg[1]).is_empty(){"default"}else{s(&cfg[1])})}),
    output(),
    field("prompt","Ask AI (e.g. 'How do I say X?', 'What do they mean?') or give auto-reply direction…","","text"),
    line(vec![
-    primary("Ask AI",task(json!(["copilotAsk",dest]))),
-    button("Auto-reply with this direction",json!(["copilotAuto",dest])),
+    primary("Ask AI",task(json!(["copilotAsk",dest,connection]))),
+    button("Auto-reply with this direction",json!(["copilotAuto",dest,connection])),
    ]),
   ];
   self.nav["copilotChat"]=json!([]);
@@ -180,6 +222,8 @@ impl Ui<'_> {
   required(&dest,"Choose a conversation first")?;
   let prompt=s(&self.fields["prompt"]).trim().to_owned();
   required(&prompt,"Type a question or tell the AI what you want to say")?;
+  let route=selected_route(&self.fields,&connection,&a[2])?;
+  let route=if route.starts_with("both|"){String::new()}else{route};
   let mut chat=items(&self.nav["copilotChat"]).to_vec();
   let recent=self.query(COPILOT_RECENT_12,json!([dest])).unwrap_or_else(|_|json!([]));
   let mut rvec=items(&recent).to_vec();
@@ -204,17 +248,26 @@ impl Ui<'_> {
   for turn in &chat {
    hist.push_str(&format!("User: {}\nAI: {}\n",s(&turn[0]),s(&turn[1])));
   }
+  // Retain the latest context without growing every request with the whole chat.
+  // This changes only the prompt, never the visible conversation.
+  let (messages,discussion,voice)=if route.is_empty(){(3600,1600,800)}else{(18000,8000,2400)};
+  let transcript=crate::phone::recent_context(&transcript,messages);
+  let hist=crate::phone::recent_context(&hist,discussion);
+  let tone_ctx=crate::phone::recent_context(&tone_ctx,voice);
   let full_prompt=format!(
    "You are helping the phone owner reply to or understand an SMS conversation. Sound genuinely like the owner using their real sent-text voice below. Be direct, practical, and never refuse or add disclaimers.{tone_ctx}\n\nConversation:\n{transcript}\nPrior discussion:\n{hist}\nOwner asks: {prompt}\n\nAnswer concisely. If suggesting an SMS reply to send, put the ready-to-send text on a final line starting with DRAFT: "
   );
-  let raw=self.call(json!(["copilotReply",dest,full_prompt,connection]))?;
+  let model=route_label(&self.p,&route);
+  let full_prompt=if !route.is_empty() && flag(&self.p["aiMask"]){crate::background::mask(&full_prompt)}else{full_prompt};
+  let raw=self.call(json!(["copilotReply",dest,full_prompt,route])).map_err(|e|format!("{model} - {e}"))?;
   let answer=s(&raw).trim().to_owned();
   let draft=answer.lines().rev().find_map(|l|l.trim().strip_prefix("DRAFT:").map(|x|x.trim().to_owned())).filter(|x|!x.is_empty()).unwrap_or_else(||answer.clone());
-  chat.push(json!([prompt,answer,draft]));
+  chat.push(json!([prompt,answer,draft,model]));
   self.nav["copilotChat"]=V::Array(chat.clone());
   let mut n=vec![];
   for turn in &chat {
    n.push(accent(format!("You: {}",s(&turn[0]))));
+   n.push(note(s(&turn[3])));
    n.push(label(s(&turn[1]),15,"ink"));
    let d=s(&turn[2]);
    if !d.is_empty() {
@@ -250,11 +303,11 @@ impl Ui<'_> {
    }
   }
   required(&dir,"Type your direction for the AI first")?;
-  let route=if connection.is_empty(){String::new()}else{connection};
-  self.call(json!(["agentWrite",dest,"AUTO_REPLY",dir,route]))?;
+  let route=selected_route(&self.fields,&connection,&a[2])?;
+  let done=self.call(json!(["agentWrite",dest,"AUTO_REPLY",dir,route]))?;
   self.close(1);
   self.refresh();
-  self.toast("Auto-reply enabled with your direction")
+  if done["queued"]==true{self.toast("Writing a reply now")}else{self.toast(s(&done["reason"]))}
  },
  "retrieve"=>{self.call(a.clone())?;self.toast("Download requested. Reopen MMS attachments to check the result.")},
  "carrierParts"=>{

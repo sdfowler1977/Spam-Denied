@@ -115,12 +115,13 @@ final class Platform {
       }
     }catch(Exception ignored){}
     out.put("sims",simsArr);
+    out.put("backgroundReply",Models.connection().equals(get("backgroundReply"))?Models.connection():"");
     out.put("defaultSim",p.getInt("defaultSim",-1));
     out.put("engine",new JSONObject(p.getString("engine","{}")));
     out.put("now",System.currentTimeMillis());
     out.put("zone",TimeZone.getDefault().getOffset(System.currentTimeMillis())/60000);
     AlarmManager am=c.getSystemService(AlarmManager.class);
-    out.put("exactAlarms",am!=null&&am.canScheduleExactAlarms());
+    out.put("exactAlarms",Build.VERSION.SDK_INT<31 || (am!=null&&am.canScheduleExactAlarms()));
     String undo=get("setupUndo");
     out.put("setupUndo",undo.startsWith("[")?new JSONArray(undo):new JSONArray());
     return out;
@@ -159,6 +160,7 @@ final class Platform {
       }
       edit.apply();
       if(!Models.connection().equals(get("autoConnection")))clearRoute();
+      if(!Models.connection().equals(get("backgroundReply")))p.edit().remove("backgroundReply").apply();
     }
   }
 
@@ -198,6 +200,9 @@ final class Platform {
       case "names":return names(c,r.getJSONArray(1));
       case "aiStatus":return get("ai:"+DispatchJob.norm(r.getString(1)));
       case "replyNow":return DispatchJob.change(c,r);
+      case "exactAccess":
+        if(Build.VERSION.SDK_INT>=31)c.startActivity(new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,Uri.parse("package:"+c.getPackageName())));
+        break;
       case "battery":
         c.startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,Uri.parse("package:"+c.getPackageName())));break;
       case "contactSearch":return contactSearch(c,r.getString(1));
@@ -209,7 +214,7 @@ final class Platform {
       case "copilotReply":{
         String prompt=r.getString(2);
         String route=r.optString(3,"");
-        return DispatchJob.model(c,a(route,prompt));
+        return DispatchJob.model(c,a(route,prompt,false));
       }
       case "resolve":DispatchJob.finishMessage(c,r.getLong(1));break;
       case "feedLoad":return Lists.load(c,r.getString(1));
@@ -328,6 +333,7 @@ final class Platform {
       case "attachAny":c.attachAny();break;
       case "recordVoice":c.recordVoice();break;
       case "pickContact":c.pickContactForChat();break;
+      case "openAttachment":c.openAttachment(r.getString(1),r.getString(2));break;
       case "playAudio":c.playAudio(r.getString(1));break;
       case "openMaps":{
         Uri geo=Uri.parse("geo:0,0?q="+Uri.encode(r.getString(1)));
@@ -350,8 +356,15 @@ final class Platform {
       }
       case "blockSync":{JSONObject done=blockSync(c);return done==null?JSONObject.NULL:done;}
       case "dropAttachment":p.edit().remove("attachFile").remove("attachType").remove("attachName").apply();break;
+      case "retryMms":Delivery.retryMms(c,r.getLong(1),r.getLong(2));break;
+      case "retrySms":
+        synchronized(DispatchJob.class){
+          DispatchJob.change(c,a("manual",r.getString(2)));
+          Delivery.submitSms(c,r.getString(2),r.getString(3),p.getInt("defaultSim",-1),null,r.getLong(1));
+        }
+        break;
       case "sendMms":Delivery.sendMms(c,r.getJSONArray(1),r.getString(2),r.getLong(3));break;
-      case "setupModel":return DispatchJob.model(c,new JSONArray().put(Models.connection()).put(r.getString(1)));
+      case "setupModel":return DispatchJob.model(c,new JSONArray().put(Models.connection()).put(r.getString(1)).put(false));
       case "remote":{
         String id=r.getString(1),model=r.getString(2);
         synchronized(Models.connections){

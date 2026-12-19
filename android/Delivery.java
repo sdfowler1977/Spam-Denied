@@ -50,33 +50,50 @@ public final class Delivery extends BroadcastReceiver {
     synchronized(DispatchJob.class){DispatchJob.change(c,a("manual",number));sendNow(c,number,body);}
   }
   static void sendNow(Context c,String number,String body)throws Exception{sendNow(c,number,body,p.getInt("defaultSim",-1));}
-  // Choose subscription-bound SmsManager only when READ_PHONE_STATE is held and accepted;
-  // otherwise fall back cleanly to SmsManager.getDefault() to avoid Samsung One UI SecurityException (getGroupIdLevel1).
   static SmsManager smsManager(Context c, int sub) {
     if (sub < 0) sub = p.getInt("defaultSim", -1);
-    if (sub >= 0
-        && c.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE)
-            == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-      try {
-        SmsManager svc = c.getSystemService(SmsManager.class);
-        if (svc != null) return svc.createForSubscriptionId(sub);
-      } catch (RuntimeException ignored) {}
+    if (sub < 0) return SmsManager.getDefault();
+    if (Build.VERSION.SDK_INT >= 31) return c.getSystemService(SmsManager.class).createForSubscriptionId(sub);
+    return SmsManager.getSmsManagerForSubscriptionId(sub);
+  }
+
+  // On some phones even divideMessage reads protected SIM group metadata.
+  // Skip that lookup for one part. Prefer carrier segmentation for longer texts
+  // when available. Never re-send after handing any part to the radio.
+  static ArrayList<String> splitSms(SmsManager manager, String body) throws Exception {
+    JSONArray chunks = (JSONArray) invoke("sms_parts", "body", body);
+    if (chunks.length() > 1) {
+      try { return manager.divideMessage(body); }
+      catch (RuntimeException denied) {
+        if (!(denied instanceof SecurityException) && !String.valueOf(denied.getMessage()).contains("getGroupIdLevel1")) throw denied;
+      }
     }
-    return SmsManager.getDefault();
+    ArrayList<String> parts = new ArrayList<>();
+    for (int i = 0; i < chunks.length(); i++) parts.add(chunks.getString(i));
+    return parts;
   }
 
   // sub chooses the SIM; -1 is the phone's default for texts.
   static void sendNow(Context c,String number,String body,int sub)throws Exception{
+    sendNow(c,number,body,sub,null);
+  }
+  static void sendNow(Context c,String number,String body,int sub,JSONArray auto)throws Exception{
+    submitSms(c,number,body,sub,auto,-1);
+  }
+  static void submitSms(Context c,String number,String body,int sub,JSONArray auto,long retry)throws Exception{
     invoke("compose_check","number",number);
     number=DispatchJob.norm(number);
     boolean owner = primary(c);
     if (number.trim().isEmpty() || body.trim().isEmpty())
       throw new Exception("Enter a number and message");
     SmsManager sm = smsManager(c, sub);
-    ArrayList<String> parts = sm.divideMessage(body);
+    ArrayList<String> parts = splitSms(sm, body);
     long now = System.currentTimeMillis();
-    long id = insert(number, body, now, "Sent", j("category", 0, "reason", "Sending"), 1, 0);
+    long id = retry>=0 ? retry : insert(number, body, now, "Sent", j("category", 0, "reason", "Sending"), 1, 0);
     if (id < 0) throw new Exception("Already queued");
+    if (retry>=0) claimRetry(id);
+    else p.edit().remove("mmsOut:"+id).remove("outbox:"+id).apply();
+    p.edit().putLong("smsAttempt:"+id,now).remove("sent:"+id).apply();
     ContentValues record = new ContentValues();
     record.put("address", number);
     record.put("body", body);
@@ -87,17 +104,26 @@ public final class Delivery extends BroadcastReceiver {
     try {
       // Only the default SMS app writes the provider. Android records texts sent by other apps itself.
       if (owner) {
-        uri = c.getContentResolver().insert(Telephony.Sms.CONTENT_URI, record);
+        String previous=get("outbox:"+id);
+        if(retry>=0 && previous.startsWith(Telephony.Sms.CONTENT_URI.toString()+"/")) {
+          Uri prior=Uri.parse(previous);
+          if(c.getContentResolver().update(prior,record,"address=? AND body=?",new String[]{number,body})>0)uri=prior;
+        }
+        if(uri==null)uri = c.getContentResolver().insert(Telephony.Sms.CONTENT_URI, record);
+        if(uri!=null)p.edit().putString("outbox:"+id,uri.toString()).apply();
         if (uri == null) throw new Exception("System outbox unavailable");
       }
       ArrayList<PendingIntent> callbacks = new ArrayList<>();
       for (int i = 0; i < parts.size(); i++) {
         Intent result =
             new Intent(c, Delivery.class)
-                .setData(Uri.parse("localfilter://sent/" + id + "/" + i))
+                .setData(Uri.parse("localfilter://sent/" + id + "/" + now + "/" + i))
+                .putExtra("attemptStamp", now)
                 .putExtra("id", id)
                 .putExtra("uri", uri == null ? "" : uri.toString())
                 .putExtra("count", parts.size());
+        if(auto!=null)result.putExtra("autoPhone",number).putExtra("generation",auto.getLong(3))
+            .putExtra("attempt",auto.getLong(4)).putExtra("previous",auto.getLong(5));
         callbacks.add(
             PendingIntent.getBroadcast(
                 c, 0, result, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT));
@@ -107,28 +133,16 @@ public final class Delivery extends BroadcastReceiver {
         deliveries = new ArrayList<>();
         for (int i = 0; i < parts.size(); i++) {
           Intent d = new Intent(c, Delivery.class)
-              .setData(Uri.parse("localfilter://delivered/" + id + "/" + i))
+              .setData(Uri.parse("localfilter://delivered/" + id + "/" + now + "/" + i))
+                .putExtra("attemptStamp", now)
               .putExtra("id", id)
               .putExtra("delivery", true);
           deliveries.add(PendingIntent.getBroadcast(c, 0, d, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT));
         }
       }
-      try {
-        if(parts.size()==1)sm.sendTextMessage(number,null,body,callbacks.get(0),deliveries==null?null:deliveries.get(0));
-        else sm.sendMultipartTextMessage(number, null, parts, callbacks, deliveries);
-      } catch (SecurityException se) {
-        // Samsung One UI calls TelephonyManager.getGroupIdLevel1() inside sendMultipartTextMessage
-        // even on SmsManager.getDefault() when READ_PHONE_STATE is not held. Fall back to per-part sendTextMessage.
-        SmsManager def = SmsManager.getDefault();
-        if (parts.size() == 1) {
-          if (sm == def) throw se;
-          def.sendTextMessage(number, null, body, callbacks.get(0), deliveries == null ? null : deliveries.get(0));
-        } else {
-          for (int i = 0; i < parts.size(); i++) {
-            def.sendTextMessage(number, null, parts.get(i), callbacks.get(i), deliveries == null ? null : deliveries.get(i));
-          }
-        }
-      }
+      if (parts.size() == 1)
+        sm.sendTextMessage(number, null, body, callbacks.get(0), deliveries == null ? null : deliveries.get(0));
+      else sm.sendMultipartTextMessage(number, null, parts, callbacks, deliveries);
     } catch (Exception e) {
       finish(c, id, uri, false);
       throw e;
@@ -165,6 +179,7 @@ public final class Delivery extends BroadcastReceiver {
     String body=text+(name.isEmpty()?"":(text.isEmpty()?"":"\n")+"\uD83D\uDCCE "+name);
     long id=insert(nums.getString(0),body,now,"Sent",j("category",0,"reason","Sending"),1,0,thread);
     if(id<0)throw new Exception("Already queued");
+    p.edit().remove("sent:"+id).remove("mmsOut:"+id).remove("outbox:"+id).remove("smsAttempt:"+id).apply();
     if(!file.isEmpty()){
       String extracted="";
       try{
@@ -174,8 +189,28 @@ public final class Delivery extends BroadcastReceiver {
       db.execSQL("INSERT INTO attachments(message_id,name,mime,path,text,stamp) VALUES(?,?,?,?,?,?)",
         new Object[]{id,name,type,file,extracted,now});
     }
-    try{writeMmsSent(c,nums,text,name,type,data,thread,now);}catch(Exception ignored){}
+    try{
+      Uri saved=writeMmsSent(c,nums,text,name,type,data,thread,now);
+      if(saved!=null)p.edit().putString("mmsOut:"+id,saved.toString()).apply();
+    }catch(Exception ex){error(c,ex);}
     p.edit().remove("attachFile").remove("attachType").remove("attachName").apply();
+    submitMms(c,id,now,sub);
+  }
+
+  static void claimRetry(long id)throws Exception{
+    ContentValues state=new ContentValues();
+    state.put("reason","Sending");
+    if(db.update("messages",state,"id=? AND source='Sent' AND (reason='Send failed' OR reason LIKE 'Not sent%')",new String[]{Long.toString(id)})!=1)
+      throw new Exception("This message is no longer awaiting retry");
+    p.edit().remove("sent:"+id).apply();
+  }
+  static void retryMms(Context c,long id,long stamp)throws Exception{
+    if(!primary(c))throw new Exception("Select Spam Denied as default to retry MMS");
+    if(MediaFiles.file(c,stamp+".send").length()==0)throw new Exception("Original MMS unavailable. Your message has been kept.");
+    claimRetry(id);
+    submitMms(c,id,stamp,p.getInt("defaultSim",-1));
+  }
+  static void submitMms(Context c,long id,long now,int sub)throws Exception{
     Intent result=new Intent(c,Delivery.class).setData(Uri.parse("localfilter://mms/"+id)).putExtra("id",id).putExtra("uri","").putExtra("count",1);
     try{
       smsManager(c,sub).sendMultimediaMessage(c,MediaFiles.uri(c,now+".send"),null,null,
@@ -185,19 +220,19 @@ public final class Delivery extends BroadcastReceiver {
   }
 
   // Persist outgoing MMS into Android's content://mms so other SMS apps see sent MMS too.
-  static void writeMmsSent(Context c, JSONArray nums, String text, String name, String type, byte[] data, long thread, long now) {
-    if (!primary(c)) return;
+  static Uri writeMmsSent(Context c, JSONArray nums, String text, String name, String type, byte[] data, long thread, long now) {
+    if (!primary(c)) return null;
     ContentValues mms = new ContentValues();
     mms.put("thread_id", thread);
     mms.put("date", now / 1000);
-    mms.put("msg_box", 2); // MESSAGE_BOX_SENT
+    mms.put("msg_box", 4); // Outbox until the carrier callback
     mms.put("read", 1);
     mms.put("seen", 1);
     mms.put("m_type", 128); // M-Send.req
     mms.put("v", 18);
     mms.put("ct_t", "application/vnd.wap.multipart.related");
-    Uri msgUri = c.getContentResolver().insert(Telephony.Mms.Sent.CONTENT_URI, mms);
-    if (msgUri == null) return;
+    Uri msgUri = c.getContentResolver().insert(Telephony.Mms.Outbox.CONTENT_URI, mms);
+    if (msgUri == null) return null;
     long mid = ContentUris.parseId(msgUri);
     for (int i = 0; i < nums.length(); i++) {
       ContentValues addr = new ContentValues();
@@ -225,6 +260,7 @@ public final class Delivery extends BroadcastReceiver {
         } catch (Exception ignored) {}
       }
     }
+    return ContentUris.withAppendedId(Telephony.Mms.CONTENT_URI,mid);
   }
 
   static void finish(Context c, long id, Uri uri, boolean ok) {
@@ -233,13 +269,23 @@ public final class Delivery extends BroadcastReceiver {
         new Object[] {ok ? "Sent to network" : "Send failed", id});
     ContentValues cv = new ContentValues();
     cv.put("type", ok ? Telephony.Sms.MESSAGE_TYPE_SENT : Telephony.Sms.MESSAGE_TYPE_FAILED);
-    if (uri != null) c.getContentResolver().update(uri, cv, null, null);
+    try{
+      if (uri != null) c.getContentResolver().update(uri, cv, null, null);
+      String saved=get("mmsOut:"+id);
+      if(saved.startsWith("content://mms/")){
+        ContentValues box=new ContentValues();
+        box.put("msg_box",ok?2:5);
+        c.getContentResolver().update(Uri.parse(saved),box,null,null);
+      }
+    }catch(Exception e){error(c,e);}
+    if(ok)p.edit().remove("outbox:"+id).remove("mmsOut:"+id).apply();
     refresh(c);
   }
 
   public void onReceive(Context c, Intent data) {
     init(c);
     long id = data.getLongExtra("id", -1);
+    if(data.hasExtra("attemptStamp") && data.getLongExtra("attemptStamp",0)!=p.getLong("smsAttempt:"+id,-1))return;
     if (data.getBooleanExtra("delivery", false)) {
       if (getResultCode() == Activity.RESULT_OK && id > 0) {
         db.execSQL("UPDATE messages SET delivered=1 WHERE id=?", new Object[]{id});
@@ -256,6 +302,9 @@ public final class Delivery extends BroadcastReceiver {
         p.edit().putInt(key, -1).apply();
         String uri = data.getStringExtra("uri");
         finish(c, id, uri == null || uri.isEmpty() ? null : Uri.parse(uri), ok);
+        if(data.hasExtra("autoPhone"))
+          DispatchJob.change(c,a("smsResult",data.getStringExtra("autoPhone"),data.getLongExtra("generation",-1),
+              data.getLongExtra("attempt",-1),data.getLongExtra("previous",0),ok,getResultCode()));
       } else p.edit().putInt(key, n + 1).apply();
     } catch (Exception e) {
       error(c, e);

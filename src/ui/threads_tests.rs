@@ -1168,7 +1168,7 @@ fn agent_save_from_thread_group_refreshes_ai_for_this_conversation_immediately()
     let state = json!({"thread": ALICE, "source": "SMS"});
     let prefs = json!({"aiMaxReplies": 3, "manualOverride": false});
     let page = phone.screen(json!(["threadGroup", "AI"]), state.clone(), prefs.clone(), json!({})).unwrap().to_string();
-    assert!(page.contains("Inherited from global · Off"), "{page}");
+    assert!(page.contains("Inherited from global · Auto-reply"), "{page}");
     assert!(page.contains(r#"["agent","+17025550101",true]"#), "threadGroup AI should open agent with from_group=true: {page}");
 
     let saved = phone.screen(
@@ -1545,7 +1545,9 @@ fn background_wake_scheduling_is_wired_in_android_sources() {
     assert!(dispatch.contains("setExactAndAllowWhileIdle") && dispatch.contains("setAndAllowWhileIdle"));
     assert!(dispatch.contains("setExpedited(true)"));
     assert!(dispatch.contains("PARTIAL_WAKE_LOCK") && dispatch.contains("goAsync()"));
-    assert!(dispatch.contains("Models.backgroundBlocked"));
+    assert!(include_str!("../../android/Models.java").contains("if (backgroundBlocked(e))"));
+    assert!(dispatch.contains("if(route.isEmpty())return Models.local("));
+    assert!(!dispatch.contains("savedProvider()"));
     assert!(include_str!("../../android/Incoming.java").contains("DispatchJob.hold"));
 }
 
@@ -1634,7 +1636,7 @@ fn ai_migration_carries_over_threads_switched_off_before_the_update() {
     // Build a pre-update database: schema statements except the new tables and migration.
     for st in items(&old["statements"]) {
         let st = s(st);
-        if st.contains("ai_exclusions") || st.contains("ai_state") {
+        if st.contains("ai_exclusions") || st.contains("ai_state") || st.contains("ADD COLUMN attempts") {
             continue;
         }
         db.execute_batch(st).unwrap();
@@ -1646,7 +1648,7 @@ fn ai_migration_carries_over_threads_switched_off_before_the_update() {
          INSERT INTO conversations(phone,ai_takeover_mode,generation,draft) VALUES('+17025550102','OFF',0,'typed draft');",
     ).unwrap();
     let up = crate::records::schema(&json!({"version": 10}));
-    assert_eq!(up["version"], 12);
+    assert_eq!(up["version"], 13);
     for st in items(&up["statements"]) {
         db.execute_batch(s(st)).unwrap();
     }
@@ -1687,7 +1689,7 @@ fn build_old(version_rows: &str) -> Connection {
     let old = crate::records::schema(&json!({"version": 0}));
     for st in items(&old["statements"]) {
         let st = s(st);
-        if st.contains("ai_exclusions") || st.contains("ai_state") || st.contains("ai_allowed") {
+        if st.contains("ai_exclusions") || st.contains("ai_state") || st.contains("ADD COLUMN attempts") || st.contains("ai_allowed") {
             continue;
         }
         db.execute_batch(st).unwrap();
@@ -1794,7 +1796,7 @@ fn upgrade_from_0_01_015_repairs_and_fresh_installs_keep_new_defaults() {
     assert_eq!(who, vec!["+17024085188".to_string()], "repair leaves only previously auto-replying threads: {who:?}");
     // Running the same migration again changes nothing.
     let before: Vec<String> = db.prepare("SELECT phone FROM ai_exclusions ORDER BY phone").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
-    apply_schema(&db, 12);
+    apply_schema(&db, 13);
     let after: Vec<String> = db.prepare("SELECT phone FROM ai_exclusions ORDER BY phone").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
     assert_eq!(before, after, "migration is idempotent");
     // A fresh install keeps the new defaults: global on, unknown on, Off threads follow global.
@@ -1802,4 +1804,125 @@ fn upgrade_from_0_01_015_repairs_and_fresh_installs_keep_new_defaults() {
     incoming(&fresh, ALICE, "Are you free Friday?", 5000, "SMS");
     assert_eq!(queued(&fresh, ALICE), 1, "fresh install answers by default");
     assert!(fresh.sql("SELECT value FROM ai_state WHERE key='aiNewNumbers'", &json!([])).as_array().unwrap().is_empty());
+}
+
+#[test]
+fn msg_media_details_keep_full_text_and_address_each_file() {
+    let phone=Phone::new();
+    let body="Hi this is ".repeat(160)+"last line";
+    let text="transcript ".repeat(50)+"last word";
+    let id=phone.text(ALICE,&body,20,"MMS",0);
+    for (path,mime) in [("20.1","image/jpeg"),("20.2","application/pdf")] {
+        phone.exec("INSERT INTO attachments(message_id,name,mime,path,text,stamp) VALUES(?,?,?,?,?,20)",
+            &json!([id,path,mime,path,text]));
+    }
+    let screen=phone.main(json!({"thread":ALICE,"source":"SMS"}),json!({}));
+    let row=all(&screen,"bubble")[0];
+    assert_eq!(row[1],body);
+    let detail=phone.screen(row[13][1].clone(),json!({}),json!({}),json!({})).unwrap();
+    assert!(detail.to_string().contains(&body) && detail.to_string().contains(&text));
+    let buttons=all(&detail["effects"],"button");
+    for path in ["20.1","20.2"] {
+        let open=buttons.iter().find(|n| n[2][0]=="openAttachment" && n[2][1]==path).unwrap();
+        phone.screen(open[2].clone(),json!({}),json!({}),json!({})).unwrap();
+        assert!(phone.calls.borrow().contains(&open[2]));
+    }
+    assert!(include_str!("../../android/Platform.java").contains("case \"openAttachment\":c.openAttachment"));
+}
+
+#[test]
+fn automatic_junk_uses_current_text_and_pinned_background_model_only() {
+    let p=Phone::new();
+    let id=p.text(ALICE,"Would you like a solar quote?",1000,"SMS",4);
+    let server="Server · Queen · https://example.invalid";
+    let mut settings=json!({"aiCats":[true,false,false,false,true],"connection":server,"visible":false});
+    p.background(json!(["agentWrite",ALICE,"AUTO_REPLY","Ask who called",format!("both|{server}")]),settings.clone());
+    let cfg=p.background(json!(["agentRead",ALICE]),json!({}));
+    let job=json!(["step",[ALICE,id,cfg[6],""],null]);
+    let remote=p.background(job.clone(),settings.clone());
+    assert_eq!(remote[0],server);
+    assert!(s(&remote[1]).contains("solar quote"));
+    settings["visible"]=json!(true);
+    assert_eq!(p.background(job.clone(),settings.clone())[0],"");
+    settings["connection"]=json!("Other");
+    assert!(p.try_background(job.clone(),settings.clone()).is_err());
+    settings["connection"]=json!(server);
+    settings["aiCats"][4]=json!(false);
+    assert!(p.background(job,settings).is_null());
+}
+
+#[test]
+fn paused_model_survives_cleanup_and_rechecks_manual_override() {
+    let p=Phone::new();
+    let id=p.text(ALICE,"What time tomorrow?",20,"SMS",0);
+    p.background(json!(["agentWrite",ALICE,"AUTO_REPLY","",""]),json!({}));
+    let cfg=p.background(json!(["agentRead",ALICE]),json!({}));
+    let job=json!([ALICE,id,cfg[6],"",1_000_000,0]);
+    assert_eq!(p.background(json!(["deferModel",job,"foreground",0]),json!({})),true);
+    p.exec("DELETE FROM replies WHERE phone=? AND id=? AND generation=? AND response=? AND due=?",&json!([ALICE,id,cfg[6],"",1000000]));
+    assert_eq!(p.sql("SELECT due,attempts FROM replies",&json!([])),json!([[-1,0]]));
+    p.background(json!(["resumePhone"]),json!({}));
+    assert!(p.background(json!(["step",job,null]),json!({})).is_array());
+    p.background(json!(["deferModel",job,"retry",90000]),json!({}));
+    assert_eq!(p.sql("SELECT due,attempts FROM replies",&json!([])),json!([[1090000,1]]));
+    p.background(json!(["manual",ALICE]),json!({"override":true}));
+    assert!(p.background(json!(["step",job,null]),json!({})).is_null());
+    assert_eq!(queued(&p,ALICE),0);
+}
+
+#[test]
+fn failed_radio_callback_restores_only_matching_attempt() {
+    let p=Phone::new();
+    p.exec("INSERT INTO conversations(phone,generation,streak,last_auto) VALUES(?,3,2,90)",&json!([ALICE]));
+    for (generation,time,expected) in [(2,90,2),(3,88,2),(3,90,1),(3,90,1)] {
+        p.background(json!(["smsResult",ALICE,generation,time,55,false,4]),json!({}));
+        assert_eq!(p.background(json!(["agentRead",ALICE]),json!({}))[3],expected);
+    }
+}
+
+#[test]
+fn copilot_explicit_model_and_bounded_context() {
+    let p=Phone::new();
+    let route="Server · Queen · https://example.invalid";
+    let prefs=json!({"connection":route,"device":"Device model ready · Nano","aiMask":true});
+    let view=p.screen(json!(["copilot",ALICE]),json!({}),prefs.clone(),json!({})).unwrap().to_string();
+    assert!(view.contains("Phone API - Nano") && view.contains("External API - Server / Queen"));
+    for index in [0,1,2] {
+        p.screen(json!(["copilotAsk",ALICE,route]),json!({"copilotChat":[["older","界".repeat(20000)]]}),
+            prefs.clone(),json!({"replyModel":index,"prompt":"Reach 555-555-1234 today"})).unwrap();
+        let calls=p.calls.borrow();
+        let request=calls.iter().rev().find(|r|r[0]=="copilotReply").unwrap();
+        assert_eq!(request[3],if index==1 {route}else{""});
+        assert_eq!(s(&request[2]).contains("555-555-1234"),index!=1);
+        assert!(s(&request[2]).chars().count()<10000 && s(&request[2]).contains("today"));
+    }
+}
+
+#[test]
+fn retry_keeps_original_mms_packet_and_ignores_successful_messages() {
+    let p=Phone::new();
+    let id=p.text(ALICE,"caption",888,"Sent",0);
+    p.exec("INSERT INTO attachments(message_id,name,mime,path,text,stamp) VALUES(?,'photo.jpg','image/jpeg','888.1','',888)",&json!([id]));
+    p.screen(json!(["retryMessage",id]),json!({}),json!({}),json!({})).unwrap();
+    assert!(!p.calls.borrow().iter().any(|r| r[0]=="retryMms"));
+    p.exec("UPDATE messages SET reason='Send failed' WHERE id=?",&json!([id]));
+    p.screen(json!(["retryMessage",id]),json!({}),json!({}),json!({})).unwrap();
+    assert!(p.calls.borrow().contains(&json!(["retryMms",id,888])));
+    assert!(!p.calls.borrow().iter().any(|r| r[0]=="retrySms" || r[0]=="send"));
+    assert_eq!(p.sql("SELECT body FROM messages WHERE id=?",&json!([id])),json!([["caption"]]));
+}
+
+#[test]
+fn background_provider_is_opt_in_and_matches_saved_identity() {
+    let p=Phone::new();
+    incoming(&p,ALICE,"What is your company name?",500,"SMS");
+    let job=p.sql("SELECT phone,id,generation,response FROM replies",&json!([]))[0].clone();
+    let server="Server · Queen";
+    for (saved,expected) in [("", ""),("Server · previous",""),(server,server)] {
+        let request=p.background(json!(["step",job,null]),json!({"visible":false,"connection":server,"backgroundReply":saved}));
+        assert_eq!(request[0],expected);
+    }
+    let db=build_old("INSERT INTO replies(phone,id,generation,response,due) VALUES('123',3,7,'draft',900)");
+    apply_schema(&db,12);
+    assert_eq!(db.query_row("SELECT attempts FROM replies WHERE response='draft' AND due=900",[],|r|r.get::<_,i64>(0)).unwrap(),0);
 }

@@ -1,7 +1,7 @@
 use super::*;
 pub(super) const PROVIDERS: [&str; 3] = ["Server", "OpenAI", "Anthropic"];
 const MODES: [&str; 3] = ["first", "together", "local"];
-const LABELS: [&str; 3] = ["Device first", "Second opinion", "Local only"];
+const LABELS: [&str; 3] = ["Phone API first", "Both - preview external review", "Phone API only"];
 const DETAILS: [&str; 3] = [
     "Try AICore first. If it is unavailable, preview a configured model or use the offline guide.",
     "Ask AICore, then preview a second review with the local answer included.",
@@ -49,6 +49,7 @@ impl Ui<'_> {
             self.option("smart", "Classify intent on this phone", true),
             self.option("conversation", "Consider my earlier replies", true),
             self.option("deviceIntent", "Review with AICore", true),
+            link("Background replies", "replyBackground"),
             link("Background & models", "background"),
             self.option("smartJunk", "Move likely unsolicited messages to Junk", true),
             note("Local filtering runs on arrival. Eligible unread texts get a second check. See Background & models for pending reviews, retries and the optional model server."),
@@ -68,7 +69,7 @@ impl Ui<'_> {
     fn models(&mut self) {
         let i = MODES.iter().position(|m| *m == self.p["mode"]).unwrap_or(0);
         let mut n = vec![
-            accent("On this phone  ·  AICore"),
+            accent(phone::route_label(&self.p, "")),
             json!([
                 "status",
                 "device",
@@ -80,13 +81,14 @@ impl Ui<'_> {
             ]),
             button("Check device model", task(json!(["check", false]))),
             button("Download if available", task(json!(["check", true]))),
+            link("Background replies", "replyBackground"),
             link("Background & models", "background"),
             link("Smart filtering", "smart"),
             self.toggle("auto", "Explain message when opened", false),
             accent("How to answer questions"),
             link(&format!("{}   ▾", LABELS[i]), "modes"),
             note(DETAILS[i]),
-            accent("Optional providers"),
+            accent("External APIs"),
             note("Keys use Android Keystore. Assistant requests show a preview. Background & models separately controls automatic review."),
         ];
         for id in PROVIDERS {
@@ -168,14 +170,14 @@ impl Ui<'_> {
         if connection.is_empty() {
             n.push(note("No preferred connection or local only selected."));
         } else {
-            n.push(note(connection));
-            n.push(note("Fallback asks the server if AICore fails or is unsure. Parallel asks both. Either sends eligible new message text with common identifiers masked and a prior-reply indicator. Phone only stops automatic server use."));
+            n.push(note(phone::route_label(&self.p, connection)));
+            n.push(note("Fallback asks the server if AICore fails or is unsure. Both runs phone and external reviews in parallel. Either sends eligible new message text with common identifiers masked and a prior-reply indicator. Phone only stops automatic server use."));
             let mode = s(&self.p["route"]);
             n.push(line(
                 [
                     ("Phone only", ""),
                     ("Fallback", "fallback"),
-                    ("Parallel", "both"),
+                    ("Both", "both"),
                 ]
                 .iter()
                 .map(|(t, k)| json!(["button", t, ["route", k, connection], mode == *k]))
@@ -265,6 +267,37 @@ Automations    {} on of {} · {} scheduled{}{}",
         let key = s(&a[0]);
         let id = s(&a[1]);
         match key {
+            "replyBackground" => {
+                let connection = s(&self.p["connection"]);
+                let mut n = vec![
+                    note("Applies to automatic replies that follow global settings. A conversation with its own reply model keeps that choice. Filtering models are separate."),
+                    button("Phone API only", json!(["saveBackgroundReply", ""])),
+                    note("If Android pauses phone AI, unanswered texts wait until you reopen the app."),
+                ];
+                if !connection.is_empty() {
+                    n.push(note("Both uses the phone while open and the selected external model in the background. Recent messages, attachment text, your instructions and enabled tone examples go to that provider."));
+                    n.push(button(format!("Both - {}", phone::route_label(&self.p,connection)), json!(["saveBackgroundReply",connection])));
+                } else {
+                    n.push(link("Configure an external API in Models", "models"));
+                }
+                n.push(accent("Background access"));
+                for (key, title, permission, request) in [("receive","Receive SMS","RECEIVE_SMS",11),("send","Send SMS","SEND_SMS",22)] {
+                    n.push(if flag(&self.p[key]) { note(format!("{title} allowed")) }
+                        else { button(format!("Allow {title}"), json!(["permission",permission,request])) });
+                }
+                if !flag(&self.p["battery"]) { n.push(link("Review battery restrictions","battery")); }
+                if !flag(&self.p["exactAlarms"]) { n.push(link("Allow precise wake-ups","exactAccess")); }
+                n.push(button("Choose categories including Junk",json!(["settingsGroup","Category handling"])));
+                self.show("Background replies",n);
+            }
+            "saveBackgroundReply" => {
+                if !id.is_empty() && self.p["connection"] != id { return Err("External model changed. Choose again.".into()); }
+                self.store(json!({"backgroundReply":id}))?;
+                self.close(1);
+                self.toast(if id.is_empty() { "Background replies use Phone API only" } else { "External API enabled for background replies" });
+                self.refresh();
+            }
+            "exactAccess" => { self.call(a.clone())?; }
             "setup" => self.setup(),
             "smart" => self.smart(),
             "monitor" => {
@@ -427,6 +460,7 @@ Automations    {} on of {} · {} scheduled{}{}",
                 self.store(json!({"mode":id}))?;
                 if id == "local" {
                     self.call(json!(["clearRoute"]))?;
+                    self.store(json!({"backgroundReply":""}))?;
                 }
                 self.close(2);
                 self.models();
@@ -467,6 +501,7 @@ Automations    {} on of {} · {} scheduled{}{}",
                 }
                 if id.is_empty() {
                     self.call(json!(["clearRoute"]))?;
+                    self.store(json!({"backgroundReply":""}))?;
                 } else if self.p["route"] != id {
                     self.call(a.clone())?;
                 }

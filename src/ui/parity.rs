@@ -443,19 +443,17 @@ impl Ui<'_> {
             }
             "retryMessage" => {
                 let id = &a[1];
-                let rows = self.query("SELECT sender,body,thread FROM messages WHERE id=?", json!([id]))?;
+                let rows = self.query(
+                    "SELECT sender,body,stamp,EXISTS(SELECT 1 FROM attachments WHERE message_id=m.id) OR (thread>0 AND (SELECT count(*) FROM members WHERE thread=m.thread)>1) FROM messages m WHERE id=? AND source='Sent' AND (reason='Send failed' OR reason LIKE 'Not sent%')",
+                    json!([id]))?;
                 if let Some(r) = items(&rows).first() {
-                    let sender = s(&r[0]).to_owned();
-                    let body = s(&r[1]).to_owned();
-                    let tid = num(&r[2]);
-                    self.exec("DELETE FROM messages WHERE id=?", json!([id]))?;
-                    if tid > 0 && self.members(tid).map(|m| m.len() > 1).unwrap_or(false) {
-                        let mems = self.members(tid)?;
-                        self.call(json!(["sendMms", mems, body, tid]))?;
+                    if num(&r[3]) != 0 {
+                        // Reuse the exact carrier packet, including every recipient and file.
+                        self.call(json!(["retryMms",id,r[2]]))?;
                     } else {
-                        self.call(json!(["send", sender, body]))?;
+                        self.call(json!(["retrySms",id,r[0],r[1]]))?;
                     }
-                    self.toast("Retrying send…");
+                    self.toast("Retry submitted");
                     self.refresh();
                 }
             }

@@ -326,7 +326,6 @@ class Core {
         // deadline only lets the delivery job release it if the download never completes.
         if(mms && id>=0){
           db.execSQL("INSERT OR REPLACE INTO delivery VALUES(?,?)",new Object[]{id,System.currentTimeMillis()+600_000L});
-          DispatchJob.schedule(c);
         }
         if (deliver && id >= 0) db.execSQL("INSERT INTO local_sms VALUES(?,?)", new Object[] {id, sub});
         db.setTransactionSuccessful();
@@ -338,6 +337,8 @@ class Core {
       throw failure;
     }
     if (id < 0) return;
+    // Schedule after committing. Never hold a SQLite writer while acquiring the job lock.
+    if(mms)DispatchJob.schedule(c);
     // Automations see every stored message; held texts run after their review in "finish".
     if(!(sms && notify) && !mms){
       final long stored=id;
@@ -346,7 +347,7 @@ class Core {
     if(sms || mms){
       try{
         db.execSQL("UPDATE thread_meta SET archived=0 WHERE thread_key=? AND archived=1",new Object[]{DispatchJob.norm(sender)});
-        db.execSQL("UPDATE messages SET archived=0 WHERE sender=? AND archived=1",new Object[]{mms?DispatchJob.norm(sender):sender});
+        db.execSQL("UPDATE messages SET archived=0 WHERE sender=? AND archived=1",new Object[]{DispatchJob.norm(sender)});
       }catch(Exception ignored){}
     }
     if(sms && notify){

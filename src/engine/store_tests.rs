@@ -235,8 +235,9 @@ fn packages_round_trip_without_credentials_and_v7_keeps_old_data() {
     assert_eq!(q.count("SELECT count(*) FROM library"), 1);
     assert!(q.rt(NOW, json!({}), |rt| rt.import(&json!({"format":"other"}))).is_err());
     // Re-running the full migration over a populated database is additive.
+    p.db.execute("ALTER TABLE replies DROP COLUMN attempts", []).unwrap();
     let schema = crate::records::schema(&json!({"version":9}));
-    assert_eq!(schema["version"], 12);
+    assert_eq!(schema["version"], 13);
     for st in schema["statements"].as_array().unwrap() {
         p.db.execute_batch(st.as_str().unwrap()).unwrap();
     }

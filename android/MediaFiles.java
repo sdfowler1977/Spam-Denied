@@ -59,7 +59,7 @@ public final class MediaFiles extends ContentProvider {
     String name=u.getLastPathSegment();
     File target=file(getContext(),name);
     if(name.endsWith(".tmp")&&mode.contains("w"))return ParcelFileDescriptor.open(target,ParcelFileDescriptor.MODE_CREATE|ParcelFileDescriptor.MODE_TRUNCATE|ParcelFileDescriptor.MODE_WRITE_ONLY);
-    if(!mode.equals("r")||name.endsWith(".tmp")||name.endsWith(".pdu")||name.endsWith(".send"))throw new FileNotFoundException();
+    if(!mode.equals("r")||name.endsWith(".tmp")||name.endsWith(".pdu"))throw new FileNotFoundException();
     return ParcelFileDescriptor.open(target,ParcelFileDescriptor.MODE_READ_ONLY);
   }
   static void retrieve(Context c,long stamp)throws Exception{
@@ -74,13 +74,7 @@ public final class MediaFiles extends ContentProvider {
       Uri output=uri(c,stamp+".tmp");
       Intent result=new Intent(c,Received.class).setData(output).putExtra("stamp",stamp);
       PendingIntent pi=PendingIntent.getBroadcast(c,0,result,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_ONE_SHOT);
-      try {
-        mgr.downloadMultimediaMessage(c,url,output,null,pi);
-      } catch (SecurityException se) {
-        SmsManager def=SmsManager.getDefault();
-        if (mgr==def) throw se;
-        def.downloadMultimediaMessage(c,url,output,null,pi);
-      }
+      mgr.downloadMultimediaMessage(c,url,output,null,pi);
     }
   }
   static JSONArray parts(Context c,long stamp)throws Exception{

@@ -98,7 +98,10 @@ pub(super) fn schema(v: &V) -> V {
         sql.push("INSERT OR REPLACE INTO ai_state(key,value) VALUES('aiNewNumbers','off')");
         sql.push("INSERT OR REPLACE INTO ai_state(key,value) VALUES('aiMigrated','1')");
     }
-    json!({"version":version.max(12),"statements":sql})
+    if version < 13 {
+        sql.push("ALTER TABLE replies ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0");
+    }
+    json!({"version":version.max(13),"statements":sql})
 }
 
 fn settings(p: &V) -> V {

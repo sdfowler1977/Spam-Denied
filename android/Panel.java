@@ -636,6 +636,8 @@ public class Panel extends Activity {
   void openAttachment(String path,String mime){
     try{
       String mt=(mime==null||mime.isEmpty())?"*/*":mime;
+      if(path==null || path.endsWith(".send") || path.endsWith(".tmp") || path.endsWith(".pdu"))
+        throw new java.io.FileNotFoundException("Choose an individual attachment");
       String targetName=path;
       if(path!=null&&(path.startsWith("content://")||path.startsWith("part"))){
         Uri src=path.startsWith("content://")?Uri.parse(path):ContentUris.withAppendedId(Uri.parse("content://mms/part"),Long.parseLong(path.substring(4)));
@@ -1072,7 +1074,11 @@ public class Panel extends Activity {
         GradientDrawable bg=surface(bColor,22);
         if(n.optBoolean(7)){bg.setStroke(dp(3),AQUA);b.setAlpha(.85f);}
         b.setBackground(bg);
-        int max=(int)(getResources().getDisplayMetrics().widthPixels*0.78);
+        JSONArray atts=n.optJSONArray(9);
+        boolean media=atts!=null && atts.length()>0;
+        // Size from the conversation viewport, independently of thumbnail loading.
+        int viewport=list!=null && list.getWidth()>0 ? list.getWidth() : getResources().getDisplayMetrics().widthPixels;
+        int max=(int)(viewport*0.84);
         JSONArray ents=n.optJSONArray(8);
         TextView body=label(name,16,contrastInk(bColor));body.setMaxWidth(max);
         if(ents!=null&&ents.length()>0){
@@ -1119,13 +1125,14 @@ public class Panel extends Activity {
           body.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
         }
         b.addView(body);
-        JSONArray atts=n.optJSONArray(9);
-        if(atts!=null&&atts.length()>0){
+        if(media){
+          TextView full=button(n.getJSONArray(13).getString(0),false,()->event(f,n.getJSONArray(13).getJSONArray(1)));
+          b.addView(full);
           for(int ai=0;ai<atts.length();ai++){
             JSONObject at=atts.optJSONObject(ai);if(at==null)continue;
             String aname=at.optString("name","file"),amime=at.optString("mime",""),apath=at.optString("path",""),atxt=at.optString("text","");
             if(amime.startsWith("audio/")){
-              TextView play=label("▶ Play voice note · "+aname,13,AQUA);
+              TextView play=label("Play voice note - "+aname,13,contrastInk(bColor));
               play.setPadding(0,dp(4),0,dp(2));
               play.setOnClickListener(vw->safe(()->event(f,a("playAudio",apath))));
               b.addView(play);
@@ -1137,10 +1144,10 @@ public class Panel extends Activity {
                 java.io.File imgf=MediaFiles.file(this,apath);
                 if(imgf.exists()){
                   ImageView iv=new ImageView(this);iv.setAdjustViewBounds(true);
-                  iv.setMaxWidth(max-dp(12));iv.setMaxHeight(dp(180));
+                  iv.setScaleType(ImageView.ScaleType.FIT_CENTER);iv.setContentDescription(aname);
                   iv.setTag(apath);
                   iv.setOnClickListener(vw->safe(()->event(f,a("openAttachment",apath,amime))));
-                  LinearLayout.LayoutParams ilp=new LinearLayout.LayoutParams(-2,-2);ilp.setMargins(0,dp(4),0,dp(4));
+                  LinearLayout.LayoutParams ilp=new LinearLayout.LayoutParams(-1,dp(190));ilp.setMargins(0,dp(4),0,dp(4));
                   android.graphics.Bitmap cached=thumbCache.get(apath);
                   if(cached!=null){iv.setImageBitmap(cached);b.addView(iv,ilp);}
                   else{
@@ -1148,7 +1155,11 @@ public class Panel extends Activity {
                     final String fpath=imgf.getAbsolutePath();
                     io.execute(()->{
                       try{
-                        android.graphics.BitmapFactory.Options o=new android.graphics.BitmapFactory.Options();o.inSampleSize=4;
+                        android.graphics.BitmapFactory.Options o=new android.graphics.BitmapFactory.Options();o.inJustDecodeBounds=true;
+                        android.graphics.BitmapFactory.decodeFile(fpath,o);
+                        o.inSampleSize=1;
+                        while(Math.max(o.outWidth,o.outHeight)/o.inSampleSize>1536)o.inSampleSize*=2;
+                        o.inJustDecodeBounds=false;
                         android.graphics.Bitmap bm=android.graphics.BitmapFactory.decodeFile(fpath,o);
                         if(bm!=null){
                           thumbCache.put(apath,bm);
@@ -1159,11 +1170,11 @@ public class Panel extends Activity {
                   }
                 }
               }catch(Exception ignored){}
-              TextView cap=label("🖼 "+aname+" · Tap to open",12,AQUA);cap.setPadding(0,dp(2),0,dp(2));
+              TextView cap=label("Open image - "+aname,13,contrastInk(bColor));cap.setPadding(0,dp(2),0,dp(2));
               cap.setOnClickListener(vw->safe(()->event(f,a("openAttachment",apath,amime))));
               b.addView(cap);
             }else{
-              TextView doc=label("📄 "+aname+" · Tap to open",13,AQUA);doc.setPadding(0,dp(4),0,dp(2));
+              TextView doc=label("Open file - "+aname,13,contrastInk(bColor));doc.setPadding(0,dp(4),0,dp(2));
               doc.setOnClickListener(vw->safe(()->event(f,a("openAttachment",apath,amime))));
               b.addView(doc);
               if(!atxt.isEmpty()){
@@ -1176,7 +1187,7 @@ public class Panel extends Activity {
         if(n.optBoolean(11)){
           long midRetry=n.optLong(12,0);
           if(midRetry>0){
-            TextView retry=label("⚠ Not sent · Tap to retry",12,BG);
+            TextView retry=label("Not sent - Tap to retry",12,BG);
             retry.setBackground(surface(tint[4],12));retry.setPadding(dp(10),dp(4),dp(10),dp(4));
             retry.setOnClickListener(vw->safe(()->event(f,a("retryMessage",midRetry))));
             LinearLayout.LayoutParams rlp=new LinearLayout.LayoutParams(-2,-2);rlp.setMargins(0,dp(4),0,dp(2));
@@ -1184,11 +1195,11 @@ public class Panel extends Activity {
           }
         }
         String status=n.optString(6);
-        TextView time=label(DateFormat.getDateTimeInstance(3,3).format(new Date(n.getLong(2)))+(status.isEmpty()?"":"   ·   "+status),11,(n.getInt(4)==4&&!out)?tint[4]:secondaryInk(bColor));
+        TextView time=label(DateFormat.getDateTimeInstance(3,3).format(new Date(n.getLong(2)))+(status.isEmpty()?"":"   -   "+status),11,(n.getInt(4)==4&&!out)?tint[4]:secondaryInk(bColor));
         b.addView(time);
         b.setOnClickListener(v->safe(()->event(f,n.getJSONArray(5))));
         b.setOnLongClickListener(v->{safe(()->event(f,n.getJSONArray(5)));return true;});
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.setMargins(0,dp(3),0,dp(3));
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(media?max:-2,-2);lp.setMargins(0,dp(3),0,dp(3));
         lp.gravity=out?Gravity.END:Gravity.START;
         wrap.addView(b,lp);return wrap;}
       case "composer":{
@@ -1306,7 +1317,11 @@ public class Panel extends Activity {
     Smart.visible = true;
     MmsText.resume(this);
     syncSms();
-    io.execute(()->DispatchJob.schedule(getApplicationContext()));
+    io.execute(()->{
+      Context app=getApplicationContext();
+      try{DispatchJob.change(app,a("resumePhone"));}catch(Exception e){error(app,e);}
+      DispatchJob.schedule(app);
+    });
     Smart.drain(this);
     IntentFilter f = new IntentFilter("local.filter.UPDATE");
     if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, f, Context.RECEIVER_NOT_EXPORTED);

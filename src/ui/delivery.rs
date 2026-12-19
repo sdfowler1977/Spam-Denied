@@ -2,7 +2,7 @@
 //! provider callbacks, model transport and OS scheduling.
 use super::*;
 use crate::phone::{addr, handle};
-const THREAD:&str="SELECT role,CASE WHEN att IS NOT NULL AND length(att)>0 THEN body || char(10) || att ELSE body END FROM (SELECT CASE WHEN m.source IN ('SMS','MMS') THEN 'INCOMING' ELSE 'OUTGOING' END role,m.body,(SELECT group_concat('[Attachment ' || a.name || ': ' || substr(a.text,1,2000) || ']',char(10)) FROM attachments a WHERE a.message_id=m.id AND length(a.text)>0) AS att,m.stamp,m.id FROM messages m WHERE m.sender=? AND (m.source IN ('SMS','MMS') OR (m.source='Sent' AND m.reason='Sent to network')) AND m.category<>4 AND m.archived=0 AND m.id NOT IN (SELECT id FROM delivery) ORDER BY m.stamp DESC,m.id DESC LIMIT 10) ORDER BY stamp,id";
+const THREAD:&str="SELECT role,CASE WHEN att IS NOT NULL AND length(att)>0 THEN body || char(10) || att ELSE body END FROM (SELECT CASE WHEN m.source IN ('SMS','MMS') THEN 'INCOMING' ELSE 'OUTGOING' END role,m.body,(SELECT group_concat('[Attachment ' || a.name || ': ' || substr(a.text,1,2000) || ']',char(10)) FROM attachments a WHERE a.message_id=m.id AND length(a.text)>0) AS att,m.stamp,m.id FROM messages m WHERE m.sender=? AND (m.source IN ('SMS','MMS') OR (m.source='Sent' AND m.reason='Sent to network')) AND (m.category<>4 OR m.id=?2) AND m.archived=0 AND m.id NOT IN (SELECT id FROM delivery) ORDER BY m.stamp DESC,m.id DESC LIMIT 10) ORDER BY stamp,id";
 const CONFIG:&str="SELECT ai_takeover_mode,ai_persona_prompt,route,streak,last_auto,draft,generation FROM conversations WHERE phone=?";
 const LATEST:&str="SELECT m.body,m.category,d.intent,d.peer,d.protected FROM messages m JOIN decisions d ON m.id=d.message_id WHERE m.id=? AND m.sender=? AND m.source IN ('SMS','MMS') AND m.archived=0 AND m.id=(SELECT id FROM messages WHERE sender=? AND source IN ('SMS','MMS','Sent') ORDER BY stamp DESC,id DESC LIMIT 1)";
 fn fresh_reply(options: &V, recent: &V) -> Result<V> {
@@ -102,10 +102,10 @@ impl Store<'_, '_> {
     "mode":cfg[0],"primary":v["primary"],"latest":r.is_array(),"now":v["now"],"streak":cfg[3],"last":cfg[4],"jitter":v["jitter"],"limit":limit,"cooldownSec":v["cooldownSec"],"aiCats":v["aiCats"],"sensitive":sensitive}),
         )
     }
-    fn prompt(&mut self, key: &str, cfg: &V, route: &V, automatic: bool, v: &V) -> Result<V> {
+    fn prompt(&mut self, key: &str, cfg: &V, route: &V, automatic: bool, latest: &V, v: &V) -> Result<V> {
         let instructions = self.instructions(key, v);
         let sensitive = self.sensitive_rule(key, v);
-        let rows = self.query(THREAD, json!([key]))?;
+        let rows = self.query(THREAD, json!([key, latest]))?;
         let learn = v["learnTone"] != false;
         let thread_samples: Vec<V> = if learn {
             self.query(
@@ -131,7 +131,7 @@ impl Store<'_, '_> {
         };
         let prompt = handle(
             &json!({"op":"draft_reply","rows":rows,"goal":cfg[1],"remote":route!="","automatic":automatic,
-                "instructions":instructions,"sensitive":sensitive,"mask":v["mask"],
+                "instructions":instructions,"sensitive":sensitive,"mask":!automatic || v["mask"] == true,
                 "threadSamples":thread_samples,"globalSamples":global_samples,"toneNotes":v["toneNotes"]}),
         )?;
         Ok(json!([route, prompt["prompt"]]))
@@ -228,8 +228,14 @@ impl Store<'_, '_> {
         let id = &job[1];
         let stored = self.cfg(key)?;
         let (cfg, _) = self.effective(key, &stored)?;
-        if stored[6] != job[2] || stored[2] != "" && stored[2] != v["connection"] {
+        if stored[6] != job[2] {
             return Ok(V::Null);
+        }
+        let route = if stored[0]=="OFF" { "" } else { s(&stored[2]) };
+        let both = route.strip_prefix("both|");
+        let external = both.unwrap_or(route);
+        if !external.is_empty() && external != s(&v["connection"]) {
+            return Err("External model changed. Choose a reply model in AI Copilot.".into());
         }
         let plan = self.plan(key, id, &stored, v)?;
         if plan["allowed"] != true
@@ -243,11 +249,16 @@ impl Store<'_, '_> {
         }
         let fresh = job[3] == "";
         if fresh && answer.is_null() {
-            return self.prompt(key, &cfg, &cfg[2], true, v);
+            let inherited = stored[0] == "OFF" && !s(&v["backgroundReply"]).is_empty()
+                && v["backgroundReply"] == v["connection"];
+            let selected = if both.is_some() || inherited {
+                if v["visible"] == true { json!("") } else { v["connection"].clone() }
+            } else { json!(route) };
+            return self.prompt(key, &cfg, &selected, true, id, v);
         }
         let text = if fresh {
             let options = handle(&json!({"op":"reply_options","answer":answer}))?;
-            fresh_reply(&options, &self.query(THREAD, json!([key]))?)?
+            fresh_reply(&options, &self.query(THREAD, json!([key, id]))?)?
         } else {
             job[3].clone()
         };
@@ -256,24 +267,26 @@ impl Store<'_, '_> {
                 "UPDATE replies SET response=?,due=? WHERE phone=? AND id=?",
                 json!([text, plan["due"], key, id]),
             )?;
-            return Ok(V::Null);
+            return Ok(json!("Reply ready, waiting to send"));
         }
         self.exec(
             "DELETE FROM replies WHERE phone=? AND id=?",
             json!([key, id]),
         )?;
         if plan["auto"] == true {
+            self.exec("INSERT OR IGNORE INTO conversations(phone) VALUES(?)", json!([key]))?;
+            (self.0)(json!(["send", key, text, cfg[6], v["now"], cfg[4]]))?;
             self.exec(
-                "UPDATE conversations SET streak=streak+1,last_auto=? WHERE phone=?",
-                json!([v["now"], key]),
+                "UPDATE conversations SET streak=streak+1,last_auto=? WHERE phone=? AND generation=?",
+                json!([v["now"], key, cfg[6]]),
             )?;
-            (self.0)(json!(["send", key, text]))?;
         } else {
             self.exec(
                 "UPDATE conversations SET draft=? WHERE phone=?",
                 json!([text, key]),
             )?;
             (self.0)(json!(["notify", id, key]))?;
+            return Ok(json!("Draft ready"));
         }
         Ok(V::Null)
     }
@@ -321,7 +334,7 @@ pub(super) fn work(v: &V, host: &mut Host<'_>) -> Result<V> {
         }
         "generate" => {
             let cfg = db.cfg(&key)?;
-            return db.prompt(&key, &cfg, &r[2], false, v);
+            return db.prompt(&key, &cfg, &r[2], false, &json!(-1), v);
         }
         "finish" => {
             db.exec("UPDATE decisions SET pending=0 WHERE message_id=? AND EXISTS(SELECT 1 FROM delivery WHERE id=?)",json!([r[1],r[1]]))?;
@@ -333,6 +346,39 @@ pub(super) fn work(v: &V, host: &mut Host<'_>) -> Result<V> {
                 if let Err(e) = rt.on_message(r[1].as_i64().unwrap_or(-1)) {
                     let _ = rt.journal("", "", "failed", &e);
                 }
+            }
+        }
+        "resumePhone" => {
+            db.exec("UPDATE replies SET due=? WHERE due=-1 AND response=''", json!([v["now"]]))?;
+        }
+        "deferModel" => {
+            // Keep the same inbound ID and generation. Never retry SMS dispatch.
+            let job=&r[1];
+            let attempt=num(&job[5]);
+            let waiting=r[2]=="foreground" && v["visible"]!=true;
+            if !waiting && attempt>=4 { return Ok(json!(false)); }
+            let delay=(30_000i64 << attempt.clamp(0,3)).max(num(&r[3]));
+            let due=if waiting { -1 } else { num(&v["now"]).saturating_add(delay) };
+            let phone=&job[0];
+            db.exec("UPDATE replies SET due=?,attempts=attempts+? WHERE phone=? AND id=? AND generation=? AND response='' AND due=?",
+                json!([due,if waiting {0} else {1},phone,job[1],job[2],job[4]]))?;
+            let info=if waiting { "Phone AI paused. Reply resumes when you open the app.".to_owned() }
+                else { format!("Model temporarily unavailable. Retrying in {} seconds.",delay/1000) };
+            (db.0)(json!(["aiNote",phone,info]))?;
+            return Ok(json!(true));
+        }
+        "smsResult" => {
+            // One terminal result per multipart submission. Ignore old callbacks
+            // after the user takes over or a newer automatic reply starts.
+            let cfg = db.cfg(&key)?;
+            if cfg[6] == r[2] && cfg[4] == r[3] {
+                if r[5] != true {
+                    db.exec("UPDATE conversations SET streak=max(streak-1,0),last_auto=? WHERE phone=? AND generation=? AND last_auto=?",
+                        json!([r[4], key, r[2], r[3]]))?;
+                }
+                let status = if r[5] == true { "SMS sent to network".to_string() }
+                    else { format!("SMS failed ({}). Tap the unsent message to retry.", r[6]) };
+                (db.0)(json!(["aiNote", key, status]))?;
             }
         }
         "step" => return db.step(&r[1], v, &r[2]),
@@ -464,10 +510,8 @@ mod tests {
         req["action"][2] = V::Null;
         req["now"] = json!(507501);
         let (_, effects) = simulate(req.clone(), rows.clone());
-        assert_eq!(
-            effects.last().unwrap(),
-            &json!(["send", "+14155550102", "Hi"])
-        );
+        assert_eq!(effects[effects.len()-2], json!(["send", "+14155550102", "Hi", 2, 507501, 400000]));
+        assert!(s(&effects.last().unwrap()[1]).contains("streak=streak+1"));
         rows[0][0][6] = json!(3);
         assert_eq!(simulate(req.clone(), json!([rows[0]])).1.len(), 2, "stale generation stops before planning");
         rows[0][0][6] = json!(2);

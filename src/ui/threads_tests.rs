@@ -188,7 +188,12 @@ fn a_conversation_reads_oldest_to_newest_with_sent_messages_marked() {
     assert_eq!(bubbles[1][3], true, "sent message is outgoing");
     assert_eq!(bubbles[0][3], false);
     assert!(screen.to_string().contains("quickSend"), "reply box is on the conversation screen");
-    assert!(screen.to_string().contains("Suggest replies"), "with AI off the composer offers suggestions");
+    let editor = all(&screen[4], "composer")[0];
+    assert_eq!(editor[9][2], json!(["hubTools", ALICE, "SMS"]));
+    assert!(editor[10].is_null());
+    assert_eq!(items(&screen[4][1]).len(), 2, "only the output slot and composer");
+    let menu = phone.screen(editor[9][2].clone(), json!({"thread":ALICE}), json!({}), json!({})).unwrap();
+    assert!(menu.to_string().contains("Suggest replies"));
     assert!(!screen.to_string().contains("AI auto-reply"), "AI settings live in the conversation menu, not the composer");
 }
 
@@ -2163,4 +2168,24 @@ fn archived_and_muted_groups_are_independent_of_direct_conversations() {
     p.background(json!(["finish",id]),json!({"primary":true}));
     assert!(!p.calls.borrow().iter().any(|r|r[0]=="alert"));
     assert_eq!(p.sql("SELECT archived FROM messages ORDER BY id",&json!([])),json!([[1],[0],[0]]));
+}
+
+
+#[test]
+fn composer_keeps_typed_drafts_and_attachment_actions_in_direct_and_group_threads() {
+    let p = Phone::new();
+    for key in [ALICE, "group:9"] {
+        p.exec("INSERT INTO conversations(phone,draft) VALUES(?,?)", &json!([key, "one\ntwo"]));
+        let screen = p.main(json!({"thread":key,"source":"SMS"}),json!({"attachName":"family.jpg"}));
+        let editor = all(&screen[4], "composer")[0];
+        assert_eq!(editor[2],"MMS message");
+        assert_eq!(editor[3],json!(["quickSend",key]));
+        assert_eq!(editor[4],json!(["listen"]));
+        assert_eq!(editor[5],json!(["attach"]));
+        assert_eq!(editor[6],"family.jpg");
+        assert_eq!(editor[7],"one\ntwo");
+        assert_eq!(editor[9][2][0],if key==ALICE {"hubTools"}else{"hubSummary"});
+        assert_eq!(editor[12],json!(["dropAttachment"]));
+        assert_eq!(editor[13],7);
+    }
 }

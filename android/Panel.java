@@ -565,6 +565,47 @@ public class Panel extends Activity {
     }
   }
   ListView list;Rows rows;
+  // Keep the editor attached while it expands. Moving it between parents on
+  // the first keystroke interrupts Android input composition and dictation.
+  final class ComposeBar extends FrameLayout {
+    final EditText input;
+    final LinearLayout tools;
+    final boolean expanded;
+    final int target=dp(48);
+    boolean stacked;
+
+    ComposeBar(EditText editor,LinearLayout toolbar,boolean expanded){
+      super(Panel.this);
+      this.expanded=expanded;
+      input=editor;tools=toolbar;
+      addView(tools);addView(input);
+      input.setOnFocusChangeListener((v,focused)->requestLayout());
+    }
+    @Override protected void onMeasure(int widthSpec,int heightSpec){
+      int width=MeasureSpec.getSize(widthSpec);
+      int room=MeasureSpec.getMode(heightSpec)==MeasureSpec.UNSPECIFIED
+          ? getResources().getDisplayMetrics().heightPixels : MeasureSpec.getSize(heightSpec);
+      stacked=expanded||input.hasFocus()||input.length()>0||
+          width-4*target<input.getPaint().measureText(input.getHint().toString())+dp(12);
+      tools.measure(MeasureSpec.makeMeasureSpec(width,MeasureSpec.EXACTLY),
+          MeasureSpec.makeMeasureSpec(target,MeasureSpec.EXACTLY));
+      int inset=stacked?dp(12):0;
+      if(input.getPaddingLeft()!=inset)input.setPadding(inset,dp(9),inset,dp(9));
+      // Leave room for the conversation even with the keyboard raised.
+      int cap=stacked?Math.max(target,(room-target)/2):target;
+      input.measure(MeasureSpec.makeMeasureSpec(stacked?width:Math.max(0,width-4*target),MeasureSpec.EXACTLY),
+          MeasureSpec.makeMeasureSpec(cap,MeasureSpec.AT_MOST));
+      setMeasuredDimension(width,resolveSize(target+(stacked?input.getMeasuredHeight():0),heightSpec));
+    }
+    @Override protected void onLayout(boolean changed,int l,int t,int r,int b){
+      int top=stacked?input.getMeasuredHeight():0;
+      tools.layout(0,top,r-l,top+target);
+      int left=stacked?0:(getLayoutDirection()==LAYOUT_DIRECTION_RTL?3*target:target);
+      int y=stacked?0:(target-input.getMeasuredHeight())/2;
+      input.layout(left,y,left+input.getMeasuredWidth(),y+input.getMeasuredHeight());
+    }
+  }
+
   EditText composerField;String composerKey;
   // Debounced composer draft save; cancelled on Send so sent text is never written back as a draft.
   Runnable pendingDraft;int draftGen;String draftPendingText,draftPendingThread;
@@ -778,12 +819,15 @@ public class Panel extends Activity {
     else if(thread)lv.setSelection(items.length()-1);
     scrollKey=key;bottomAnchored=thread;placed=false;
     lv.post(()->{if(lv==list)placed=true;});
+    boolean refocus=thread&&key.equals(composerKey)&&composerField!=null&&composerField.hasFocus();
     View tabs=node(next,e.getJSONArray(3)),bottom=node(next,e.getJSONArray(4));
     home=next;
     root.removeAllViews();add(root,header);divider(root);
     if(list.getParent()!=null)((ViewGroup)list.getParent()).removeView(list);
     root.addView(list,new LinearLayout.LayoutParams(-1,0,1));
-    divider(root);add(root,tabs);add(root,bottom);
+    if(!thread){divider(root);add(root,tabs);}
+    add(root,bottom);
+    if(refocus&&composerField.isAttachedToWindow())composerField.requestFocus();
   }
 
   TextView single(String text,int size,int color,boolean bold){
@@ -1235,13 +1279,20 @@ public class Panel extends Activity {
           flushPendingDraft();
           String initDraft=n.optString(7,"");
           String draftThread=n.optString(8,"");
-          composerField=field(n.getString(2),initDraft);composerField.setMaxLines(5);
+          composerField=field(n.getString(2),initDraft);
+          composerField.setBackground(null);
+          composerField.setPadding(0,dp(9),0,dp(9));
+          composerField.setMinHeight(dp(44));
+          composerField.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+          composerField.setVerticalScrollBarEnabled(true);
+          composerField.setSelection(initDraft.length());
           composerField.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
           if(!draftThread.isEmpty()){
             composerField.addTextChangedListener(new TextWatcher(){
               public void beforeTextChanged(CharSequence s,int st,int c,int a){}
               public void onTextChanged(CharSequence s,int st,int b,int c){}
               public void afterTextChanged(Editable s){
+                if(s.length()==0||s.length()==1)composerField.requestLayout();
                 final String txt=s.toString();
                 if(pendingDraft!=null)uiHandler.removeCallbacks(pendingDraft);
                 final int gen=++draftGen;
@@ -1265,19 +1316,52 @@ public class Panel extends Activity {
         if(composerField.getParent()!=null)((ViewGroup)composerField.getParent()).removeView(composerField);
         f.widgets.put(name,composerField);
         composerField.setHint(n.getString(2));
-        LinearLayout row=box(true);
-        if(n.length()>5)row.addView(iconButton("attach","Attach a picture or file",()->event(f,n.getJSONArray(5))));
-        weight(row,composerField);
-        row.addView(iconButton("mic","Voice typing",()->event(f,n.getJSONArray(4))));
+        composerField.setMaxLines(n.getInt(13));
+        LinearLayout shell=box(false),bar=box(true);
+        shell.setBackground(surface(CARD,24));shell.setPadding(dp(4),dp(3),dp(4),dp(3));
+        int tap=dp(48);
+        ImageButton plus=iconButton("plus","Attach a picture or file",()->event(f,n.getJSONArray(5)));
+        bar.addView(plus,tap,tap);
+        JSONArray ai=n.getJSONArray(9),take=n.optJSONArray(10);
+        if(take==null)weight(bar,new Space(this));
+        else{
+          TextView stop=single(take.getString(1),13,INK,true);
+          stop.setGravity(Gravity.CENTER);stop.setMinHeight(dp(44));
+          stop.setBackground(surface(BG,22));
+          stop.setOnClickListener(v->safe(()->event(f,take.getJSONArray(2))));
+          weight(bar,stop);
+        }
+        TextView tools=button("AI",false,()->event(f,ai.getJSONArray(2)));
+        tools.setPadding(0,0,0,0);tools.setTextColor(AQUA);
+        tools.setContentDescription(ai.getString(1));tools.setTooltipText(ai.getString(1));
+        tools.setBackgroundResource(android.R.drawable.list_selector_background);
+        bar.addView(tools,tap,tap);
+        bar.addView(iconButton("mic","Voice typing",()->event(f,n.getJSONArray(4))),tap,tap);
         ImageButton send=iconButton("send","Send",()->{cancelPendingDraft();event(f,n.getJSONArray(3));});
-        send.setColorFilter(AQUA);row.addView(send);
+        send.setColorFilter(contrastInk(AQUA));
+        send.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x44000000),
+            new InsetDrawable(surface(AQUA,22),dp(3)),null));
+        bar.addView(send,tap,tap);
         String file=n.optString(6,"");
-        if(file.isEmpty()||file.equals("null"))return row;
-        LinearLayout col=box(false),chip=box(true);chip.setGravity(Gravity.CENTER_VERTICAL);
-        weight(chip,label("\uD83D\uDCCE  "+file,14,INK));
-        chip.addView(iconButton("close","Remove attachment",()->event(f,new JSONArray().put("dropAttachment"))));
-        chip.setBackground(surface(CARD,14));chip.setPadding(dp(12),0,dp(4),0);
-        col.addView(chip);col.addView(row);return col;}
+        boolean attached=!file.isEmpty()&&!file.equals("null");
+        if(attached){
+          LinearLayout chip=box(true);
+          TextView filename=single(file,14,INK,false);
+          filename.setEllipsize(TextUtils.TruncateAt.MIDDLE);filename.setTooltipText(file);
+          weight(chip,filename);
+          chip.addView(iconButton("close","Remove attachment",()->event(f,n.getJSONArray(12))),tap,tap);
+          chip.setBackground(surface(BG,20));shell.addView(chip);
+        }
+        String status=n.optString(11);
+        if(!status.isEmpty()){
+          TextView info=single(status,12,SOFT,false);
+          info.setTooltipText(status);
+          info.setOnClickListener(v->new AlertDialog.Builder(this).setTitle(ai.optString(1))
+              .setMessage(status).setPositiveButton(android.R.string.ok,null).show());
+          shell.addView(info);
+        }
+        shell.addView(new ComposeBar(composerField,bar,attached||take!=null));
+        return shell;}
       case "empty":{
         LinearLayout l=box(false);l.setGravity(Gravity.CENTER);l.setPadding(0,dp(66),0,dp(66));
         ImageView icon=new ImageView(this);

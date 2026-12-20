@@ -560,37 +560,48 @@ impl Ui<'_> {
         } else {
             String::new()
         };
-        let composer = json!(["composer", "body", if thread.starts_with("group:") || !s(&self.p["attachName"]).is_empty() { "MMS message" } else { "Text message" }, ["quickSend", thread], ["listen"], ["attach"], self.p["attachName"], saved_draft, thread]);
-        let bottom = if thread.starts_with("group:") {
-            json!(["stack", [button("Summarize conversation",json!(["hubSummary",thread,"SMS"])),output(), composer]])
-        } else if sms_thread {
-            let cfg = self.call(json!(["agentRead", thread]))?;
-            let status = self.call(json!(["aiStatus", thread]))?;
-            let managed = self.query("SELECT 1 FROM ai_inbox WHERE phone=? LIMIT 1",json!([thread]))?[0].is_array();
-            let on = (managed || cfg[0] != "OFF" || !s(&status).is_empty()) && self.ai_blocked(&thread).is_none();
-            let actions = if on {
-                let model = if cfg[0]=="OFF" && !s(&self.p["backgroundReply"]).is_empty() {
-                    phone::route_label(&self.p,&format!("both|{}",s(&self.p["backgroundReply"])))
-                } else { phone::route_label(&self.p, s(&cfg[2])) };
-                let info = if s(&status).is_empty() && cfg[0]=="OFF" {format!("AI history · {model}")} else if s(&status).is_empty() { format!("AI is on - {model}") } else { format!("{model}  -  {}", s(&status)) };
-                json!(["stack", [note(info), line(vec![
-                    button("Take over", json!(["hubTake", thread])),
-                    button("AI tools", json!(["hubTools",thread,self.nav["source"]])),
-                ])]])
+        let group = thread.starts_with("group:");
+        let bottom = if group || sms_thread {
+            let mut takeover = V::Null;
+            let mut status_line = String::new();
+            let tools = if group {
+                button("Summarize conversation", json!(["hubSummary", thread, "SMS"]))
             } else {
-                line(vec![
-                    primary("AI tools", json!(["hubTools",thread,self.nav["source"]])),
-                    button("Suggest replies", task(json!(["suggest_replies", thread]))),
-                ])
+                let cfg = self.call(json!(["agentRead", thread]))?;
+                let status = self.call(json!(["aiStatus", thread]))?;
+                let managed = self.query(
+                    "SELECT 1 FROM ai_inbox WHERE phone=? LIMIT 1", json!([thread]),
+                )?[0].is_array();
+                if (managed || cfg[0] != "OFF" || !s(&status).is_empty())
+                    && self.ai_blocked(&thread).is_none()
+                {
+                    let model = if cfg[0] == "OFF" && !s(&self.p["backgroundReply"]).is_empty() {
+                        phone::route_label(&self.p, &format!("both|{}", s(&self.p["backgroundReply"])))
+                    } else {
+                        phone::route_label(&self.p, s(&cfg[2]))
+                    };
+                    status_line = if !s(&status).is_empty() {
+                        format!("{model} · {}", s(&status))
+                    } else if cfg[0] == "OFF" {
+                        format!("AI history · {model}")
+                    } else {
+                        format!("AI is on · {model}")
+                    };
+                    takeover = button("Take over", json!(["hubTake", thread]));
+                }
+                button("AI tools", json!(["hubTools", thread, self.nav["source"]]))
             };
-            json!([
-                "stack",
-                [
-                    output(),
-                    actions,
-                    composer
-                ]
-            ])
+            let hint = if group || !s(&self.p["attachName"]).is_empty() {
+                "MMS message"
+            } else {
+                "Text message"
+            };
+            let composer = json!([
+                "composer", "body", hint, ["quickSend", thread], ["listen"], ["attach"],
+                self.p["attachName"], saved_draft, thread, tools, takeover, status_line,
+                ["dropAttachment"], 7
+            ]);
+            json!(["stack", [output(), composer]])
         } else if num(&self.p["waiting"]) > 0 {
             line(vec![
                 primary("Start chat", json!(["compose"])),

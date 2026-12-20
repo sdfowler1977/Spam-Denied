@@ -6,6 +6,8 @@ Spam Denied filters SMS and screens incoming calls on Android 10 and later, on A
 
 ## New in source, pending APK rebuild
 
+- Tap the message field to write across the full bar. The plus button opens attachments. Tap **AI → Suggest replies** for suggestions in direct conversations. In groups, **AI** opens the conversation summary. Longer drafts grow up to seven visible lines and then scroll.
+
 - Swipe right to archive a conversation. Swipe right in Archive to restore it. Swipe left to choose General, Promotion, Notification, Transaction or Spam (Junk). This updates current messages and leaves future filtering rules alone. Existing gesture choices are respected. Change either direction under **Settings → Message → Conversation list**.
 - Open **AI → Keyword replies** for mortgage, health coverage and neighborhood offers. Enable keyword-only first to limit automatic responses to unknown senders without a custom mode. Check global and unknown-number replies, then enable the desired rules, AI replies and Silent. Review contact access, exclusions, limits and the test match before saving. Replying to an unknown sender can confirm that your number is active.
 - **AI** shows conversations with keyword cases, configured agents, queued replies or tracked AI sends. Case messages and tracked AI sends are separated from the default Inbox list. Earlier personal messages remain accessible. **Take over** stops queued AI replies and turns off automatic replies for the number until re-enabled. It cannot recall an SMS already submitted.

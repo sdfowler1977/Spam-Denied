@@ -1,10 +1,30 @@
-# Spam Denied 0.01.016
+# Spam Denied
 
 [Spam-Denied-0.01.016.apk](distribution/Spam-Denied-0.01.016.apk) · [Verification](TESTING.md) · [Android boundary](review/rust-boundary.md) · [Store copy](STORE.md)
 
-Spam Denied filters SMS and screens incoming calls on Android 10 and later, on ARM64 and x86-64. It can be your default SMS app while your regular Phone app remains the dialer. **Google RCS conversations are unavailable here.** Outgoing picture and group MMS work when Spam Denied is the default SMS app (carrier MMSC required). Keep an appropriate app for RCS.
+Spam Denied filters unwanted texts, screens calls and can keep suspected scammers talking while you get on with your day. Choose which pitches the AI answers, what it should find out and when it should stop.
 
-## New in source, pending APK rebuild
+## Let the AI take the sales pitch
+
+A mortgage pitch lands in your inbox. The sender wants to know how much you’d borrow. With automatic replies enabled, Spam Denied can turn the question around and keep the conversation going in the background.
+
+> **Sender** — How much are you looking to borrow?
+>
+> **Spam Denied** — How do you work out what someone qualifies for?
+>
+> **Sender** — A loan officer can explain that on a call.
+>
+> **Spam Denied** — Which lender would I be speaking with? And how did you get my number?
+
+That’s an example of how a conversation can unfold. Give the AI a goal like getting the company’s legal name, asking who supplied your number or requesting written confirmation that you’ve been removed from a list.
+
+Open **AI → Keyword replies** and choose **Mortgage and refinancing**, **Health coverage** or **Neighborhood services**, or write your own rule. Set a reply limit, exclude people or phrases, and turn on **Silent** to skip interruptions. Tap **Take over** to stop automatic replies for that number.
+
+When you’re ready, open **AI → Reports** to review the exchange, copy the evidence or draft a complaint. A sender’s claims are unverified. Replying can confirm your number is active, so you can also choose to record a pitch without answering.
+
+## Messaging and call screening
+
+Spam Denied runs on Android 10 and later on ARM64 and x86-64. It can be your default SMS app while you keep your regular dialer. Picture and group MMS require the default SMS role and carrier support. **Google RCS chats are unavailable in Spam Denied.**
 
 - **Settings → Message → Notifications → Message banners by category** controls pop-up previews. General starts on. Promotion, Notification, Transaction and Junk start off. Enabling a banner enables alerts for that category. Disabling a banner leaves enabled alerts available in the shade. Muting and silent screening still apply.
 - **Test General notification** posts sample text locally for one minute. Pull down and expand the alert to read it. Check the category’s Android settings if you only see an icon. Android controls whether a banner appears, how long it stays, and lock-screen visibility.
@@ -16,7 +36,7 @@ Spam Denied filters SMS and screens incoming calls on Android 10 and later, on A
 - **AI** shows conversations with keyword cases, configured agents, queued replies or tracked AI sends. Case messages and tracked AI sends are separated from the default Inbox list. Earlier personal messages remain accessible. **Take over** stops queued AI replies and turns off automatic replies for the number until re-enabled. It cannot recall an SMS already submitted.
 - **AI tools → Summarize conversation** uses recent text from up to 30 messages. Choose the phone or explicitly select the configured external model. External text is masked for common phone numbers, email addresses and links. Other identifying details can remain.
 - **AI → Digest** offers one low-priority alert for the previous local day, around 9 AM when there is activity. Android may delay it. **Companies** groups unverified names in keyword cases. Correct the label in a report. **Reports** contains evidence, complaint drafts and links to the FTC and FCC. Review before submitting. The separate carrier action forwards the selected text to 7726 and blocks the sender.
-- See [implementation and verification notes](review/ai-inbox.md). The download above predates this source update.
+- See [implementation and verification notes](review/ai-inbox.md).
 
 ## Install and set up
 
@@ -44,8 +64,6 @@ Open **Settings → Calls and spam lists → Choose screening app** to grant the
 - **Check a number** performs an explicit paid-provider lookup using your IPQS, Nomorobo or Call Confident credentials. Only the number you submit goes to the selected service, along with the destination number for Nomorobo. These checks stay outside the live call path.
 
 ## Replies
-
-These changes are in source. The bundled 0.01.016 APK predates them.
 
 Open **Settings → AI → AI responses → Background replies** to check SMS receive and send permissions, power settings and wake-up access. Choose the categories the AI may answer, including Junk if desired. Global and per-contact switches, exclusions, cooldowns, reply limits and optional sensitive-message rules still apply. Spam Denied can receive a copy and send SMS without the default role. Choose it as default for inbox quarantine and carrier MMS.
 

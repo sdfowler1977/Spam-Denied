@@ -1044,23 +1044,47 @@ public class Panel extends Activity {
         TextView time=single(DateFormat.getDateTimeInstance(3,3).format(new Date(n.getLong(5)))+"   ·   "+n.getString(6),11,SOFT,false);
         time.setPadding(dp(8),0,dp(8),dp(3));metaCol.addView(time);
         weight(card,metaCol);
-        if(!swipeKey.isEmpty()){
-          final float[] down=new float[2];
-          card.setOnTouchListener((v,ev)->{
-            if(ev.getAction()==MotionEvent.ACTION_DOWN){down[0]=ev.getX();down[1]=ev.getY();}
-            else if(ev.getAction()==MotionEvent.ACTION_UP){
-              float dx=ev.getX()-down[0],dy=ev.getY()-down[1];
-              if(Math.abs(dx)>dp(90)&&Math.abs(dx)>Math.abs(dy)*2){
-                safe(()->event(f,a("swipeThread",swipeKey,dx<0?"left":"right")));
-                return true;
-              }
-            }
-            return false;
-          });
-        }
         card.setFocusable(true);card.setOnClickListener(v->safe(()->event(f,n.getJSONArray(7))));
         if(n.length()>9&&!n.isNull(9))card.setOnLongClickListener(v->{safe(()->event(f,n.getJSONArray(9)));return true;});
-        return card;}
+        if(swipeKey.isEmpty()||(n.optString(10).isEmpty()&&n.optString(11).isEmpty()))return card;
+        FrameLayout tray=new FrameLayout(this);
+        TextView hint=single("",13,INK,true);
+        hint.setPadding(dp(10),0,dp(10),0);hint.setAlpha(0);
+        tray.addView(hint,new FrameLayout.LayoutParams(-1,-1));
+        tray.addView(card,new FrameLayout.LayoutParams(-1,-2));
+        final int slop=ViewConfiguration.get(this).getScaledTouchSlop();
+        card.setOnTouchListener(new View.OnTouchListener(){
+          float x,y;
+          boolean moving;
+          public boolean onTouch(View v,MotionEvent ev){
+            float dx=ev.getRawX()-x,dy=ev.getRawY()-y;
+            int type=ev.getActionMasked();
+            if(type==MotionEvent.ACTION_DOWN){
+              x=ev.getRawX();y=ev.getRawY();moving=false;
+            }else if(type==MotionEvent.ACTION_MOVE){
+              if(!moving&&Math.abs(dx)>slop&&Math.abs(dx)>2*Math.abs(dy)){
+                moving=true;v.cancelLongPress();v.setPressed(false);
+                v.getParent().requestDisallowInterceptTouchEvent(true);
+              }
+              if(moving){
+                String action=n.optString(dx<0?10:11);
+                hint.setText(action);hint.setGravity(Gravity.CENTER_VERTICAL|(dx<0?Gravity.RIGHT:Gravity.LEFT));
+                hint.setAlpha(Math.min(1f,Math.abs(dx)/dp(70)));
+                v.setTranslationX(action.isEmpty()?0:Math.max(-dp(158),Math.min(dx,dp(158))));
+                return true;
+              }
+            }else if(moving&&(type==MotionEvent.ACTION_UP||type==MotionEvent.ACTION_CANCEL)){
+              moving=false;v.setTranslationX(0);hint.setAlpha(0);v.setPressed(false);
+              v.getParent().requestDisallowInterceptTouchEvent(false);
+              if(type==MotionEvent.ACTION_UP&&Math.abs(dx)>dp(90)&&Math.abs(dx)>2*Math.abs(dy)){
+                safe(()->event(f,a("swipeThread",swipeKey,dx<0?"left":"right",n.optString(12))));
+              }
+              return true;
+            }
+            return false;
+          }
+        });
+        return tray;}
       case "more":{
         TextView t=label("Loading more…",12,SOFT);t.setGravity(Gravity.CENTER);t.setPadding(0,dp(10),0,dp(10));
         return t;}
@@ -1294,7 +1318,8 @@ public class Panel extends Activity {
 
     if (state!=null) safe(()->this.state=new JSONObject(state.getString("navigation","{}")));
     long id=this instanceof Notice?getIntent().getLongExtra("row",-1):-1;
-    if(this instanceof Notice&&getIntent().hasExtra("draft"))safe(()->{
+    if(this instanceof Notice&&getIntent().getBooleanExtra("digest",false))safe(()->event(home,a("hubDigest")));
+    else if(this instanceof Notice&&getIntent().hasExtra("draft"))safe(()->{
       String n=getIntent().getStringExtra("draft");
       event(home,a("compose",n,((JSONArray)DispatchJob.change(this,a("agentRead",n))).getString(5)));
     });

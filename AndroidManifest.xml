@@ -27,6 +27,8 @@
 <receiver android:name=".MmsText$Restart" android:exported="false"><intent-filter>
 <action android:name="android.intent.action.BOOT_COMPLETED"/>
 <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+<action android:name="android.intent.action.TIMEZONE_CHANGED"/>
+<action android:name="android.intent.action.TIME_SET"/>
 </intent-filter></receiver>
 <receiver android:name=".Delivery$Media" android:permission="android.permission.BROADCAST_WAP_PUSH" android:exported="true"><intent-filter><action android:name="android.provider.Telephony.WAP_PUSH_DELIVER"/><data android:mimeType="application/vnd.wap.mms-message"/></intent-filter></receiver>
 <service android:name=".Delivery$Quick" android:permission="android.permission.SEND_RESPOND_VIA_MESSAGE" android:exported="true"><intent-filter><action android:name="android.intent.action.RESPOND_VIA_MESSAGE"/><category android:name="android.intent.category.DEFAULT"/><data android:scheme="sms"/><data android:scheme="smsto"/><data android:scheme="mms"/><data android:scheme="mmsto"/></intent-filter></service>

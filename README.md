@@ -4,6 +4,15 @@
 
 Spam Denied filters SMS and screens incoming calls on Android 10 and later, on ARM64 and x86-64. It can be your default SMS app while your regular Phone app remains the dialer. **Google RCS conversations are unavailable here.** Outgoing picture and group MMS work when Spam Denied is the default SMS app (carrier MMSC required). Keep an appropriate app for RCS.
 
+## New in source, pending APK rebuild
+
+- Swipe right to archive a conversation. Swipe right in Archive to restore it. Swipe left to choose General, Promotion, Notification, Transaction or Spam (Junk). This updates current messages and leaves future filtering rules alone. Existing gesture choices are respected. Change either direction under **Settings → Message → Conversation list**.
+- Open **AI → Keyword replies** for mortgage, health coverage and neighborhood offers. Enable keyword-only first to limit automatic responses to unknown senders without a custom mode. Check global and unknown-number replies, then enable the desired rules, AI replies and Silent. Review contact access, exclusions, limits and the test match before saving. Replying to an unknown sender can confirm that your number is active.
+- **AI** shows conversations with keyword cases, configured agents, queued replies or tracked AI sends. Case messages and tracked AI sends are separated from the default Inbox list. Earlier personal messages remain accessible. **Take over** stops queued AI replies and turns off automatic replies for the number until re-enabled. It cannot recall an SMS already submitted.
+- **AI tools → Summarize conversation** uses recent text from up to 30 messages. Choose the phone or explicitly select the configured external model. External text is masked for common phone numbers, email addresses and links. Other identifying details can remain.
+- **AI → Digest** offers one low-priority alert for the previous local day, around 9 AM when there is activity. Android may delay it. **Companies** groups unverified names in keyword cases. Correct the label in a report. **Reports** contains evidence, complaint drafts and links to the FTC and FCC. Review before submitting. The separate carrier action forwards the selected text to 7726 and blocks the sender.
+- See [implementation and verification notes](review/ai-inbox.md). The download above predates this source update.
+
 ## Install and set up
 
 **One-time clean install.** 0.01.002 keeps the package ID `local.filter` but is signed with a new release key, so Android cannot install it over 2.0 or earlier builds. Before you uninstall the old build, use **Settings → Data & history → Encrypted backup**, save the file outside the app, keep the backup password, and write down your model endpoint and alias. Switch the SMS default to another app first. Private junk can be lost on uninstall. Credentials, agent settings, subscriptions and downloaded carrier parts are not in backups. After installing, restore under **Data & history**. Later releases install over this one. Only one Spam Denied package should be installed. Test builds use the label **Spam Denied Test** and the package `local.filter.test`.

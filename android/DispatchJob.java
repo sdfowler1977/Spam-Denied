@@ -5,6 +5,7 @@ import android.app.job.*;
 import android.content.*;
 import android.os.*;
 import android.net.Uri;
+import java.util.Calendar;
 import java.util.concurrent.*;
 import org.json.*;
 import static local.filter.Core.*;
@@ -28,6 +29,7 @@ public final class DispatchJob extends JobService {
       JSONArray categories=new JSONArray();
       for(int i=0;i<5;i++)categories.put(p.getBoolean("aiCat"+i,i==0));
       packet.put("aiCats",categories);
+      packet.put("dailyDigest",on("dailyDigest"));
       packet.put("keywordOnly",on("keywordOnly"));
       packet.put("contactsReadable",c.checkSelfPermission(android.Manifest.permission.READ_CONTACTS)==0);
       packet.put("visible",Smart.visible);
@@ -232,7 +234,45 @@ public final class DispatchJob extends JobService {
   // Automation timers: JobScheduler always; an exact alarm too when the user allowed exact alarms.
   static void rearm(Context c){
     // Alarms do not survive a reboot or app update; re-arm pending deliveries and replies too.
-    try{init(c);schedule(c);change(c,a("rearmScheduled"));}catch(Exception e){error(c,e);}
+    try{init(c);schedule(c);change(c,a("rearmScheduled"));digestAt(c);}catch(Exception e){error(c,e);}
+  }
+  static final int DIGEST=3105;
+  static void digestAt(Context c){
+    AlarmManager am=c.getSystemService(AlarmManager.class);
+    PendingIntent alarm=PendingIntent.getBroadcast(c,DIGEST,new Intent(c,Alarm.class)
+        .setAction("local.filter.DIGEST").putExtra("kind","digest"),
+        PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+    if(!on("dailyDigest")){
+      am.cancel(alarm);
+      c.getSystemService(NotificationManager.class).cancel("digest",DIGEST);
+      return;
+    }
+    Calendar next=Calendar.getInstance();
+    next.set(Calendar.HOUR_OF_DAY,9);next.set(Calendar.MINUTE,0);
+    next.set(Calendar.SECOND,0);next.set(Calendar.MILLISECOND,0);
+    if(next.getTimeInMillis()<=System.currentTimeMillis())next.add(Calendar.DATE,1);
+    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,next.getTimeInMillis(),alarm);
+  }
+  static void digest(Context c)throws Exception{
+    digestAt(c);
+    if(!on("dailyDigest"))return;
+    Calendar date=Calendar.getInstance();
+    date.set(Calendar.HOUR_OF_DAY,0);date.set(Calendar.MINUTE,0);
+    date.set(Calendar.SECOND,0);date.set(Calendar.MILLISECOND,0);
+    long end=date.getTimeInMillis();
+    if(p.getLong("digestDay",0)==end)return;
+    date.add(Calendar.DATE,-1);
+    JSONObject data=(JSONObject)change(c,a("digest",date.getTimeInMillis(),end));
+    if(data.getInt("count")==0||!on("dailyDigest"))return;
+    NotificationManager nm=c.getSystemService(NotificationManager.class);
+    nm.createNotificationChannel(new NotificationChannel("digest","Daily spam digest",NotificationManager.IMPORTANCE_LOW));
+    String text=data.getString("text");
+    PendingIntent open=PendingIntent.getActivity(c,DIGEST,new Intent(c,Notice.class).putExtra("digest",true),
+        PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+    nm.notify("digest",DIGEST,new Notification.Builder(c,"digest").setSmallIcon(android.R.drawable.ic_dialog_email)
+        .setContentTitle("Daily spam digest").setContentText(text).setStyle(new Notification.BigTextStyle().bigText(text))
+        .setVisibility(Notification.VISIBILITY_PRIVATE).setContentIntent(open).setAutoCancel(true).build());
+    p.edit().putLong("digestDay",end).apply();
   }
   static void engineAt(Context c,long due){
     long delay=Math.max(0,due-System.currentTimeMillis());
@@ -255,7 +295,8 @@ public final class DispatchJob extends JobService {
       ("delivery".equals(kind)?io:sms).execute(()->{
         try{
           init(app);
-          if("delivery".equals(kind))drain(app,true);
+          if("digest".equals(kind))digest(app);
+          else if("delivery".equals(kind))drain(app,true);
           else if("reply".equals(kind))drain(app,false);
           else{change(app,a("engineTimers"));refresh(app);}
         }catch(Exception e){error(app,e);}

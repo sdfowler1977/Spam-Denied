@@ -243,6 +243,8 @@ impl Ui<'_> {
                 }
                 let evidence=self.query("SELECT datetime(m.stamp/1000,'unixepoch'),m.source,m.body,m.reason FROM kw_events e JOIN messages m ON m.id=e.mid WHERE e.case_id=? ORDER BY m.stamp,m.id",json!([id]))?;
                 let mut report=format!("{}\nDisplayed sender {} (unverified)\nMatched phrase “{}”\nStatus {}\nTimes in UTC. Identity and consent claims are unverified.\n",s(&r[1]),s(&r[0]),s(&r[2]),s(&r[3]));
+                let company=self.company_label(id)?;
+                if !company.is_empty(){ report.push_str(&format!("Company label (unverified) {company}\n")); }
                 for m in items(&evidence) {
                     let who = if m[1] == "Sent" {
                         format!("AI outgoing ({})", s(&m[3]))
@@ -279,10 +281,16 @@ impl Ui<'_> {
                                 button("Copy report", json!(["kwCopy", id])),
                                 button("Save text", json!(["kwExport", id])),
                             ]),
+                            field("company","Company name (unverified)",&company,"single"),
+                            button("Save label and find related numbers",json!(["hubName",id])),
+                            line(vec![link("FTC form","hubFtc"),link("FCC form","hubFcc")]),
                             button("Draft complaint on phone", task(json!(["kwSummary", id]))),
                             output(),
                         ];
+                        let first=self.query("SELECT m.id FROM kw_events e JOIN messages m ON m.id=e.mid WHERE e.case_id=? AND m.source IN ('SMS','MMS') ORDER BY m.stamp LIMIT 1",json!([id]))?;
+                        if first[0].is_array(){n.push(button("Review carrier report",json!(["hubReport",first[0][0]])))}
                         if r[3] == "Active" {
+                            n.push(button("Take over",json!(["hubTake",r[0],true])));
                             if let Ok(status) = self.call(json!(["aiStatus", r[0]])) {
                                 if !s(&status).is_empty() {
                                     n.push(note(format!(

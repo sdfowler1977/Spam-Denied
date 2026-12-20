@@ -50,11 +50,15 @@ fn selection(nav: &V, p: &V, named: &V, has_delivery: bool) -> (String, Vec<Stri
     let mut args = vec![];
     match page {
         _ if everywhere => (),
+        "AI" => sql.push_str(" AND source IN ('SMS','MMS','Sent') AND thread NOT IN (SELECT thread FROM members GROUP BY thread HAVING count(*)>1) AND sender IN (SELECT phone FROM ai_inbox)"),
+        "" | "Inbox" if cats.is_empty() && s(&nav["filter"]).is_empty() => sql.push_str(" AND category!=4 AND id NOT IN (SELECT mid FROM kw_events WHERE case_id>0 UNION SELECT mid FROM ai_activity)"),
         "Junk" => sql.push_str(" AND category=4"),
         "Archive" => (),
         _ => sql.push_str(" AND category!=4"),
     }
-    if !flag(&p["hub"]) || p["source"] == "SMS" {
+    if page=="AI" {
+        // The AI inbox is independent of the chat hub source filter.
+    } else if !flag(&p["hub"]) || p["source"] == "SMS" {
         sql.push_str(" AND source IN ('SMS','MMS','Sent')");
     } else if p["source"] == "Chats" {
         sql.push_str(" AND source NOT IN ('SMS','MMS','Sent')");
@@ -139,7 +143,11 @@ impl Ui<'_> {
         let page = s(&self.nav["page"]).to_string();
         let group = self.p["group"] != false;
         let mut n = vec![];
-        if matches!(page.as_str(), "" | "Inbox") {
+        if page=="AI" {
+            n.push(line(vec![link("Digest","hubDigest"),link("Companies","hubCompanies"),link("Reports","hubCenter")]));
+            n.push(link("Keyword replies","kwHome"));
+            if !search.is_empty(){n.push(link("Clear search","search"));}
+        } else if matches!(page.as_str(), "" | "Inbox") {
             let all_active = f.is_empty() && cats.is_empty();
             let mut pills = vec![json!(["button", "All", ["toggleCat", "All"], all_active])];
             for c in ["General", "Notification", "Promotion", "Transaction"] {
@@ -164,7 +172,7 @@ impl Ui<'_> {
             }
             if page=="Junk" {
                 chips.push(link("Keyword replies","kwHome"));
-                chips.push(link("Spam reports","kwReports"));
+                chips.push(link("Spam reports","hubCenter"));
             }
             n.push(line(chips));
         }
@@ -222,12 +230,16 @@ impl Ui<'_> {
                 "Incoming SMS is off"
             } else if !search.is_empty() {
                 "No matches"
+            } else if page=="AI" {
+                "No AI conversations yet"
             } else if self.nav["page"] == "Junk" {
                 "No junk here"
             } else {
                 "No matching messages"
             };
-            let hint = if access {
+            let hint = if page=="AI" && search.is_empty() {
+                "Choose Keyword replies above or turn on a conversation’s AI agent to see it here."
+            } else if access {
                 "Try another filter or import previous texts."
             } else {
                 "Allow SMS access to see your conversations."
@@ -295,7 +307,10 @@ impl Ui<'_> {
                 if matches!(source, "SMS" | "Sent" | "MMS") { source.to_owned() } else { app_name(source) },
                 act,
                 tkey,
-                json!(["aiThreadLong", tkey])
+                json!(["aiThreadLong", tkey]),
+                hub::swipe_label(&self.p,"swipeLeft",5,&page),
+                hub::swipe_label(&self.p,"swipeRight",0,&page),
+                if tid>0 {"SMS".to_owned()} else {thread_source(&m[4]).to_owned()}
             ]);
             if meta.pinned {
                 pinned_cards.push(card);
@@ -510,7 +525,7 @@ impl Ui<'_> {
                     ["star", "Star", ["starMessage", selected]],
                     ["forward", "Forward", ["forwardMessage", selected]],
                     ["delete", "Delete", ["deleteMessage", selected]],
-                    ["report", "Report spam", ["reportSpam", selected]],
+                    ["report", "Report spam", ["hubReport", selected]],
                     ["info", "Details", ["view", selected]]
                 ]
             ])
@@ -528,7 +543,7 @@ impl Ui<'_> {
             "Stats" => self.stats()?,
             _ => self.messages()?,
         };
-        let tabs = ["Inbox", "Junk", "Archive"].map(|key| {
+        let tabs = ["Inbox", "AI", "Junk", "Archive"].map(|key| {
             json!([
                 "tab",
                 key,
@@ -547,23 +562,24 @@ impl Ui<'_> {
         };
         let composer = json!(["composer", "body", if thread.starts_with("group:") || !s(&self.p["attachName"]).is_empty() { "MMS message" } else { "Text message" }, ["quickSend", thread], ["listen"], ["attach"], self.p["attachName"], saved_draft, thread]);
         let bottom = if thread.starts_with("group:") {
-            json!(["stack", [output(), composer]])
+            json!(["stack", [button("Summarize conversation",json!(["hubSummary",thread,"SMS"])),output(), composer]])
         } else if sms_thread {
             let cfg = self.call(json!(["agentRead", thread]))?;
             let status = self.call(json!(["aiStatus", thread]))?;
-            let on = (cfg[0] != "OFF" || !s(&status).is_empty()) && self.ai_blocked(&thread).is_none();
+            let managed = self.query("SELECT 1 FROM ai_inbox WHERE phone=? LIMIT 1",json!([thread]))?[0].is_array();
+            let on = (managed || cfg[0] != "OFF" || !s(&status).is_empty()) && self.ai_blocked(&thread).is_none();
             let actions = if on {
                 let model = if cfg[0]=="OFF" && !s(&self.p["backgroundReply"]).is_empty() {
                     phone::route_label(&self.p,&format!("both|{}",s(&self.p["backgroundReply"])))
                 } else { phone::route_label(&self.p, s(&cfg[2])) };
-                let info = if s(&status).is_empty() { format!("AI is on - {model}") } else { format!("{model}  -  {}", s(&status)) };
+                let info = if s(&status).is_empty() && cfg[0]=="OFF" {format!("AI history · {model}")} else if s(&status).is_empty() { format!("AI is on - {model}") } else { format!("{model}  -  {}", s(&status)) };
                 json!(["stack", [note(info), line(vec![
-                    button("AI Copilot", json!(["copilot", thread])),
-                    button(if s(&status).contains("Failed") { "Retry" } else { "Reply now" }, json!(["replyNow", thread])),
+                    button("Take over", json!(["hubTake", thread])),
+                    button("AI tools", json!(["hubTools",thread,self.nav["source"]])),
                 ])]])
             } else {
                 line(vec![
-                    primary("AI Copilot", json!(["copilot", thread])),
+                    primary("AI tools", json!(["hubTools",thread,self.nav["source"]])),
                     button("Suggest replies", task(json!(["suggest_replies", thread]))),
                 ])
             };
@@ -583,7 +599,7 @@ impl Ui<'_> {
         } else {
             line(vec![primary("Start chat", json!(["compose"]))])
         };
-        let tabs = if thread.is_empty() && matches!(page.as_str(), "" | "Inbox" | "Junk" | "Archive") { json!(["row", tabs]) } else { json!(["row", []]) };
+        let tabs = if thread.is_empty() && matches!(page.as_str(), "" | "Inbox" | "AI" | "Junk" | "Archive") { json!(["row", tabs]) } else { json!(["row", []]) };
         self.out
             .push(json!(["screen", header, body, tabs, bottom]));
         Ok(())
@@ -729,7 +745,7 @@ impl Ui<'_> {
                 let filter = s(&self.nav["filter"]);
                 let hint = if !filter.is_empty() {
                     format!("Search {filter}")
-                } else if matches!(page, "Junk" | "Archive") {
+                } else if matches!(page, "AI" | "Junk" | "Archive") {
                     format!("Search {page}")
                 } else {
                     "Search all messages".to_owned()
@@ -1021,7 +1037,8 @@ impl Ui<'_> {
                 self.call(json!(["saveRule", ["Sender", sender, 4], -1]))?;
                 self.store(json!({"report7726": sender}))?;
                 self.call(json!(["blockSync"]))?;
-                self.toast("Reported to your carrier at 7726 and blocked. If the carrier asks for the sender's number, Spam Denied texts it back.");
+                self.close(1);
+                self.toast("Submitted to 7726 and blocked. If the carrier asks for the sender's number, Spam Denied texts it back.");
                 self.nav["selected"] = json!("");
                 self.refresh();
             }

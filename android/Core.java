@@ -344,12 +344,6 @@ class Core {
       final long stored=id;
       DispatchJob.sms.execute(()->{try{DispatchJob.change(c,a("engine",stored));refresh(c);}catch(Exception e){error(c,e);}});
     }
-    if(sms || mms){
-      try{
-        db.execSQL("UPDATE thread_meta SET archived=0 WHERE thread_key=? AND archived=1",new Object[]{DispatchJob.norm(sender)});
-        db.execSQL("UPDATE messages SET archived=0 WHERE sender=? AND archived=1",new Object[]{DispatchJob.norm(sender)});
-      }catch(Exception ignored){}
-    }
     if(sms && notify){
       if(wait){DispatchJob.schedule(c);Smart.drain(c);}
       else DispatchJob.finishMessage(c,id);

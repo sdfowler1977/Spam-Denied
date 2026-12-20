@@ -110,7 +110,8 @@ impl Phone {
                             .collect(),
                     )
                 }
-                "agentRead" | "agentWrite" | "replyNow" => return self.try_background(effect.clone(), json!({})),
+                "agentRead" | "agentWrite" | "replyNow" | "takeOver" => return self.try_background(effect.clone(), json!({})),
+                "copilotReply" => self.model.clone(),
                 "aiStatus" => json!(""),
                 "setupModel" if self.model.is_null() => return Err("Queen unavailable".into()),
                 "setupModel" => self.model.clone(),
@@ -267,7 +268,9 @@ fn ai_auto_reply_turns_on_without_the_default_sms_role_and_stays_on() {
     assert_eq!(phone.background(json!(["agentRead", ALICE]), json!({}))[0], "AUTO_REPLY");
     let screen = phone.main(json!({"thread":ALICE,"source":"SMS"}), json!({}));
     assert!(screen.to_string().contains("AI is on"));
-    assert!(screen.to_string().contains("Reply now"), "Reply now is offered while AI is on");
+    assert!(screen.to_string().contains("Take over"));
+    let tools=phone.screen(json!(["hubTools",ALICE,"SMS"]),json!({}),json!({}),json!({})).unwrap();
+    assert!(tools.to_string().contains("Reply now"));
     // The optional manual override still switches it off when chosen.
     phone.background(json!(["manual", ALICE]), json!({"override":true}));
     assert_eq!(phone.background(json!(["agentRead", ALICE]), json!({}))[0], "OFF");
@@ -576,7 +579,7 @@ fn tapping_a_bubble_selects_it_and_details_are_a_header_action() {
     let view = phone.main(sel.clone(), json!({}));
     assert_eq!(view[1][1], "1 selected");
     let icons: Vec<V> = items(&view[1][2]).iter().map(|i| i[2][0].clone()).collect();
-    assert_eq!(icons, vec![json!("select"), json!("copyMessage"), json!("starMessage"), json!("forwardMessage"), json!("deleteMessage"), json!("reportSpam"), json!("view")]);
+    assert_eq!(icons, vec![json!("select"), json!("copyMessage"), json!("starMessage"), json!("forwardMessage"), json!("deleteMessage"), json!("hubReport"), json!("view")]);
     phone.screen(json!(["copyMessage", id]), sel.clone(), json!({}), json!({})).unwrap();
     assert!(phone.calls.borrow().iter().any(|c| c[0] == "copy" && c[1] == "Copy me"));
     let back = phone.screen(json!(["back"]), sel, json!({}), json!({})).unwrap();
@@ -907,8 +910,8 @@ fn thread_parity_pin_archive_mute_unread_swipe_delete_and_group_rename() {
     let list = phone.main(json!({}), json!({}));
     assert!(s(&all(&list, "card")[0][1]).contains("\u{1F507}"));
 
-    // Swipe left (default: archive) archives Bob -> disappears from Inbox, appears in Archive
-    phone.screen(json!(["swipeThread", BOB, "left"]), json!({}), json!({}), json!({})).unwrap();
+    // Swipe right (default: archive) archives Bob -> disappears from Inbox, appears in Archive
+    phone.screen(json!(["swipeThread", BOB, "right"]), json!({}), json!({}), json!({})).unwrap();
     let inbox = effects_text(&phone.main(json!({"page":"Inbox"}), json!({})));
     assert!(!inbox.contains("Newer thread"));
     let arch = effects_text(&phone.main(json!({"page":"Archive"}), json!({})));
@@ -2046,4 +2049,118 @@ fn keyword_controls_visible_in_junk_and_compose_survives_pending_reviews(){
     let dispatch=include_str!("../../android/DispatchJob.java");
     let lists=include_str!("../../android/Lists.java");
     assert!(dispatch.contains("ENGINE=3104") && !lists.contains("3104"));
+}
+
+#[test]
+fn swipe_defaults_customization_and_thread_scope() {
+    let p=Phone::new();
+    p.text(ALICE,"one",1,"SMS",0);
+    p.text(ALICE,"two",2,"Sent",0);
+    p.text(ALICE,"group",3,"MMS",0);
+    p.exec("UPDATE messages SET thread=9 WHERE body='group'",&json!([]));
+    p.exec("INSERT INTO members VALUES(9,?),(9,?)",&json!([ALICE,BOB]));
+    let cards=p.main(json!({}),json!({}));
+    let card=all(&cards,"card")[0];
+    assert_eq!(card[10],"Category");
+    assert_eq!(card[11],"Archive");
+    let swipe=|dir:&str,state:V,prefs:V|p.screen(json!(["swipeThread",ALICE,dir,"SMS"]),state,prefs,json!({})).unwrap();
+    let picker=swipe("left",json!({}),json!({}));
+    let action=all(&picker["effects"],"button").into_iter().find(|b|b[1]=="Spam (Junk)").unwrap();
+    assert_eq!(action[2],json!(["hubMove",ALICE,4,"SMS"]));
+    p.screen(action[2].clone(),json!({}),json!({}),json!({})).unwrap();
+    assert_eq!(p.sql("SELECT category,archived FROM messages ORDER BY id",&json!([])),json!([[4,0],[4,0],[0,0]]));
+    assert_eq!(p.sql("SELECT count(*) FROM rules",&json!([])),json!([[0]]));
+    swipe("right",json!({}),json!({}));
+    assert_eq!(p.sql("SELECT archived FROM messages ORDER BY id",&json!([])),json!([[1],[1],[0]]));
+    swipe("right",json!({"page":"Archive"}),json!({}));
+    swipe("right",json!({}),json!({"swipeRight":"none"}));
+    assert_eq!(p.sql("SELECT sum(archived) FROM messages",&json!([])),json!([[0]]));
+    p.screen(json!(["swipeSetting","swipeLeft"]),json!({}),json!({}),json!({"swipeLeft":6})).unwrap();
+    assert!(p.calls.borrow().iter().any(|r|r[0]=="save"&&r[1]["swipeLeft"]=="mute"));
+    swipe("left",json!({}),json!({"swipeLeft":"mute"}));
+    assert_eq!(p.sql("SELECT muted FROM thread_meta WHERE thread_key=?",&json!([ALICE])),json!([[1]]));
+}
+
+#[test]
+fn ai_case_inbox_takeover_and_reports() {
+    let p=Phone::new();
+    kw_enable(&p,1,json!({}));
+    let mid=kw_arrive(&p,"Refinance? I'm with Summit Lending LLC.",10000);
+    assert_eq!(queued(&p,ALICE),1);
+    let call=|a:V|p.screen(a,json!({}),json!({}),json!({})).unwrap();
+    assert_eq!(all(&p.main(json!({"page":"AI"}),json!({})),"card").len(),1);
+    assert_eq!(all(&p.main(json!({"page":"Inbox"}),json!({})),"card").len(),0);
+    let report=call(json!(["hubReport",mid]));
+    assert!(report.to_string().contains("Full case report"));
+    assert!(!p.calls.borrow().iter().any(|v|v[0]=="send"||v[0]=="openUrl"));
+    let case=call(json!(["kwReport",1]));
+    assert!(case.to_string().contains("Summit Lending LLC"));
+    let other=p.text(BOB,"We are from Summit Lending.",11000,"SMS",4);
+    p.exec("INSERT INTO kw_cases(phone,first_mid,started) VALUES(?,?,11000)",&json!([BOB,other]));
+    p.exec("INSERT INTO kw_events VALUES(?,2)",&json!([other]));
+    assert!(call(json!(["hubCompanies"])).to_string().contains("2 numbers"));
+    p.screen(json!(["hubName",2]),json!({}),json!({}),json!({"company":"West"})).unwrap();
+    assert!(!call(json!(["hubCompanies"])).to_string().contains("2 numbers"));
+    call(json!(["hubTake",ALICE]));
+    assert_eq!(queued(&p,ALICE),0);
+    assert_eq!(p.sql("SELECT state FROM kw_cases WHERE id=1",&json!([])),json!([["Taken over"]]));
+    kw_arrive(&p,"Refinance again?",13000);
+    assert_eq!(queued(&p,ALICE),0);
+}
+
+#[test]
+fn digest_counts_once_and_preserves_personal_alerts() {
+    let p=Phone::new();
+    kw_enable(&p,1,json!({"quiet":false}));
+    for (number,body,t,expect_alert) in [(ALICE,"Refinance?",1000,false),(BOB,"Lunch tomorrow?",2000,true)] {
+        let mid=p.text(number,body,t,"SMS",0);
+        p.exec("INSERT INTO delivery VALUES(?,0)",&json!([mid]));
+        p.exec("UPDATE messages SET seen=0 WHERE id=?",&json!([mid]));
+        p.calls.borrow_mut().clear();
+        p.background(json!(["finish",mid]),json!({"now":t,"primary":true,"dailyDigest":true,"keywordOnly":true,"engine":{}}));
+        assert_eq!(p.calls.borrow().iter().any(|r|r[0]=="alert"),expect_alert);
+    }
+    p.text(BOB,"junk",3000,"SMS",4);
+    p.text(ALICE,"reply",3500,"Sent",4);
+    assert_eq!(p.background(json!(["digest",1000,3000]),json!({}))["count"],1);
+    assert_eq!(p.background(json!(["digest",1000,4000]),json!({}))["count"],2);
+    p.screen(json!(["hubDaily"]),json!({}),json!({}),json!({"dailyDigest":true})).unwrap();
+    assert!(p.calls.borrow().iter().any(|v|v==&json!(["digestSchedule",true])));
+}
+
+#[test]
+fn summaries_use_only_selected_thread_and_route() {
+    let mut p=Phone::new();
+    p.model=json!("Review tomorrow");
+    p.text(ALICE,"Call 7025550102 tomorrow",2,"SMS",0);
+    p.text(BOB,"unrelated",1,"SMS",0);
+    let run=|route:&str|p.screen(json!(["hubSummarize",ALICE,"SMS",route]),json!({}),json!({"connection":"Server · Queen"}),json!({}));
+    assert!(run("old").is_err());
+    for route in ["","Server · Queen"] {
+        assert!(run(route).unwrap().to_string().contains("Review tomorrow"));
+        let calls=p.calls.borrow();
+        let request=calls.iter().rev().find(|v|v[0]=="copilotReply").unwrap();
+        assert_eq!(request[3],route);
+        assert!(!s(&request[2]).contains("unrelated"));
+        assert_eq!(s(&request[2]).contains("7025550102"),route.is_empty());
+    }
+}
+
+#[test]
+fn archived_and_muted_groups_are_independent_of_direct_conversations() {
+    let p=Phone::new();
+    p.exec("INSERT INTO members VALUES(9,?),(9,?)",&json!([ALICE,BOB]));
+    p.text(ALICE,"direct",1,"SMS",0);
+    p.text(ALICE,"group",2,"MMS",0);
+    p.exec("UPDATE messages SET thread=9 WHERE body='group'",&json!([]));
+    for key in [ALICE,"group:9"] {
+        p.screen(json!(["swipeThread",key,"right","SMS"]),json!({}),json!({}),json!({})).unwrap();
+    }
+    p.screen(json!(["swipeThread","group:9","left","SMS"]),json!({}),json!({"swipeLeft":"mute"}),json!({})).unwrap();
+    let id=p.text(ALICE,"new group",3,"MMS",0);
+    p.exec("UPDATE messages SET seen=0,thread=9 WHERE id=?",&json!([id]));
+    p.exec("INSERT INTO delivery VALUES(?,0)",&json!([id]));
+    p.background(json!(["finish",id]),json!({"primary":true}));
+    assert!(!p.calls.borrow().iter().any(|r|r[0]=="alert"));
+    assert_eq!(p.sql("SELECT archived FROM messages ORDER BY id",&json!([])),json!([[1],[0],[0]]));
 }

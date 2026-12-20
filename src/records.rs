@@ -99,8 +99,13 @@ pub(super) fn schema(v: &V) -> V {
         sql.push("INSERT OR REPLACE INTO ai_state(key,value) VALUES('aiMigrated','1')");
     }
     sql.extend([
+        "CREATE TABLE IF NOT EXISTS ai_activity(mid INTEGER PRIMARY KEY)",
+        "CREATE TRIGGER IF NOT EXISTS ai_cleanup AFTER DELETE ON messages BEGIN DELETE FROM ai_activity WHERE mid=old.id; END",
+        "CREATE TABLE IF NOT EXISTS company_labels(case_id INTEGER PRIMARY KEY,label TEXT NOT NULL)",
         "CREATE TABLE IF NOT EXISTS kw_rules(id INTEGER PRIMARY KEY, config TEXT NOT NULL)",
         "CREATE TABLE IF NOT EXISTS kw_cases(id INTEGER PRIMARY KEY AUTOINCREMENT, first_mid INTEGER UNIQUE,phone TEXT,rule INTEGER,title TEXT,term TEXT,started INTEGER,expires INTEGER,state TEXT DEFAULT 'Active')",
+        "CREATE TRIGGER IF NOT EXISTS company_cleanup AFTER DELETE ON kw_cases BEGIN DELETE FROM company_labels WHERE case_id=old.id; END",
+        "CREATE VIEW IF NOT EXISTS ai_inbox AS SELECT phone FROM kw_cases UNION SELECT phone FROM replies UNION SELECT phone FROM conversations WHERE ai_takeover_mode IN ('DRAFT_ONLY','AUTO_REPLY') UNION SELECT sender FROM messages WHERE id IN (SELECT mid FROM ai_activity)",
         "CREATE INDEX IF NOT EXISTS kw_sender ON kw_cases(phone,expires)",
         "CREATE TABLE IF NOT EXISTS kw_events(mid INTEGER PRIMARY KEY,case_id INTEGER NOT NULL)",
         "CREATE INDEX IF NOT EXISTS kw_history ON kw_events(case_id,mid)",

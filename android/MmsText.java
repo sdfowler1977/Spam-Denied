@@ -176,6 +176,7 @@ public final class MmsText extends JobService {
   public static final class Restart extends BroadcastReceiver {
     public void onReceive(Context c, Intent intent) {
       init(c);
+      if(Intent.ACTION_TIMEZONE_CHANGED.equals(intent.getAction())||Intent.ACTION_TIME_CHANGED.equals(intent.getAction())){DispatchJob.digestAt(c);return;}
       DispatchJob.rearm(c);
       Smart.drain(c);
       if (enabled(c)) {

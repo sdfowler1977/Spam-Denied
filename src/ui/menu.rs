@@ -5,6 +5,8 @@ use super::*;
 // Every global setting, so settings search can find it: (title, where it lives, action).
 const INDEX: &[(&str, &str, &str, &str)] = &[
     ("Keyword replies · mortgage, insurance, neighborhood, spam reports", "AI", "kwHome", ""),
+    ("Daily spam digest · company recognition · reporting center", "AI", "hubCenter", ""),
+    ("Swipe left or right · change category", "Message", "settingsGroup", "Conversation list"),
     ("Under attack", "Filter › Junk handling", "settingsGroup", "Junk handling"),
     ("Auto-archive new junk", "Filter › Junk handling", "settingsGroup", "Junk handling"),
     ("Keep new junk only in Spam Denied", "Filter › Junk handling", "settingsGroup", "Junk handling"),
@@ -184,6 +186,7 @@ impl Ui<'_> {
                     &format!("{name} settings"),
                     vec![
                         ai_switch,
+                        line(vec![button("Change category",json!(["hubCategory",thread])),button("Summary",json!(["hubSummary",thread,self.nav["source"]]))]),
                         note("These settings apply only to this conversation and override the global settings."),
                         line(vec![
                             button(if tm.pinned { "Unpin" } else { "Pin" }, json!(["pinThread", thread])),
@@ -281,6 +284,7 @@ impl Ui<'_> {
                         json!(["button", "Data & diagnostics", ["settingsGroup", "Data & diagnostics"], false]),
                     ],
                     "Notifications" => vec![
+                        link("Daily spam digest","hubDigest"),
                         link("Alert categories", "alerts"),
                         link("Notification permission & channels", "notification"),
                         link("Chat apps & duplicate alerts", "chats"),
@@ -290,10 +294,10 @@ impl Ui<'_> {
                         note("Off by default. Turn on to hide Spam Denied from screenshots, screen recording and the recent apps preview."),
                     ],
                     "Conversation list" => {
-                        let swipe_opts = ["Archive", "Delete", "Mark read/unread", "Pin", "Off"];
-                        let swipe_vals = ["archive", "delete", "unread", "pin", "none"];
-                        let sl = swipe_vals.iter().position(|x| *x == self.p["swipeLeft"].as_str().unwrap_or("archive")).unwrap_or(0);
-                        let sr = swipe_vals.iter().position(|x| *x == self.p["swipeRight"].as_str().unwrap_or("unread")).unwrap_or(2);
+                        let swipe_opts = hub::LABELS;
+                        let swipe_vals = hub::SWIPES;
+                        let sl = swipe_vals.iter().position(|x| *x == self.p["swipeLeft"].as_str().unwrap_or("category")).unwrap_or(5);
+                        let sr = swipe_vals.iter().position(|x| *x == self.p["swipeRight"].as_str().unwrap_or("archive")).unwrap_or(0);
                         let mut v = vec![
                             self.toggle("group", "Group messages into conversations", true),
                             note("Off shows every message on its own row."),
@@ -331,6 +335,7 @@ impl Ui<'_> {
                     ],
                     "Data & diagnostics" => vec![link("Data & history", "data"), link("Diagnostics", "diagnostics")],
                     "AI" => vec![
+                        link("Reporting center","hubCenter"),
                         link("Keyword replies and spam reports","kwHome"),
                         json!(["button", "AI responses", ["settingsGroup", "AI responses"], false]),
                         json!(["button", "Category handling", ["settingsGroup", "Category handling"], false]),

@@ -81,11 +81,12 @@ final class Platform {
         "primary",Delivery.primary(c),"mms",MmsText.enabled(c),"connection",Models.connection(),
         "route",Models.autoRoute(),"abi",Build.SUPPORTED_ABIS[0],"cpu",Runtime.getRuntime().availableProcessors(),
         "midnight",date.getTimeInMillis(),"height",c.getResources().getConfiguration().screenHeightDp);
+    date.add(Calendar.DATE,-1);out.put("yesterday",date.getTimeInMillis());
     for(String id:Models.PROVIDERS){
       configured.put(id,Models.configured(id));stored.put(id,!get("key"+id).isEmpty());
       out.put("model"+id,get("model"+id));
     }
-    for(String key:new String[]{"mode","source","device","last","serverUrl","preferred"})out.put(key,get(key));
+    for(String key:new String[]{"mode","source","device","last","serverUrl","preferred","swipeLeft","swipeRight"})out.put(key,get(key));
     // Stored switches never shadow live status such as primary, send or read.
     for(Map.Entry<String,?> e:p.getAll().entrySet())if(e.getValue() instanceof Boolean&&!out.has(e.getKey()))out.put(e.getKey(),e.getValue());
     out.put("waiting",android.database.DatabaseUtils.longForQuery(db,"SELECT count(*) FROM delivery",null));
@@ -196,7 +197,8 @@ final class Platform {
         Intent pick=new Intent(Intent.ACTION_PICK,ContactsContract.CommonDataKinds.Phone.CONTENT_URI);
         c.startActivityForResult(pick,42);break;
       }
-      case "agentRead":case "agentWrite":return DispatchJob.change(c,r);
+      case "digestSchedule":p.edit().putBoolean("dailyDigest",r.getBoolean(1)).apply();DispatchJob.digestAt(c);break;
+      case "takeOver":case "agentRead":case "agentWrite":return DispatchJob.change(c,r);
       case "names":return names(c,r.getJSONArray(1));
       case "aiStatus":return get("ai:"+DispatchJob.norm(r.getString(1)));
       case "replyNow":return DispatchJob.change(c,r);

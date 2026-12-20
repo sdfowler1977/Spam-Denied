@@ -87,12 +87,20 @@ impl Ui<'_> {
                 required(&key, "No conversation selected")?;
                 let cur = self.thread_meta_one(&key);
                 self.ensure_meta(&key)?;
-                let next = u8::from(!cur.archived);
+                let next = u8::from(a[2].as_bool().unwrap_or(!cur.archived));
                 self.exec("UPDATE thread_meta SET archived=? WHERE thread_key=?", json!([next, key]))?;
                 if let Some(t) = key.strip_prefix("group:").and_then(|x| x.parse::<i64>().ok()) {
                     self.exec("UPDATE messages SET archived=? WHERE thread=?", json!([next, t]))?;
                 } else {
-                    self.exec("UPDATE messages SET archived=? WHERE sender=?", json!([next, key]))?;
+                    let source=s(&a[3]);
+                    let scope=match source {
+                        ""=>"",
+                        "SMS"=>" AND (source IN ('SMS','MMS','Sent') OR thread>0)",
+                        _=>" AND source=? AND thread=0",
+                    };
+                    let mut args=vec![json!(next),json!(key)];
+                    if scope.contains('?'){args.push(json!(source));}
+                    self.exec(&format!("UPDATE messages SET archived=? WHERE sender=? AND thread NOT IN (SELECT thread FROM members GROUP BY thread HAVING count(*)>1){scope}"),V::Array(args))?;
                 }
                 self.toast(if next == 1 { "Archived" } else { "Unarchived" });
                 if next == 1 && s(&self.nav["thread"]) == key {
@@ -143,9 +151,9 @@ impl Ui<'_> {
                     self.exec("DELETE FROM messages WHERE thread=?", json!([t]))?;
                     self.exec("DELETE FROM scheduled_sends WHERE thread=?", json!([t]))?;
                 } else {
-                    self.exec("DELETE FROM attachments WHERE message_id IN (SELECT id FROM messages WHERE sender=?)", json!([key]))?;
-                    self.exec("DELETE FROM messages WHERE sender=?", json!([key]))?;
-                    self.exec("DELETE FROM scheduled_sends WHERE phone=?", json!([key]))?;
+                    self.exec("DELETE FROM attachments WHERE message_id IN (SELECT id FROM messages WHERE sender=? AND thread NOT IN (SELECT thread FROM members GROUP BY thread HAVING count(*)>1))", json!([key]))?;
+                    self.exec("DELETE FROM messages WHERE sender=? AND thread NOT IN (SELECT thread FROM members GROUP BY thread HAVING count(*)>1)", json!([key]))?;
+                    self.exec("DELETE FROM scheduled_sends WHERE phone=? AND thread NOT IN (SELECT thread FROM members GROUP BY thread HAVING count(*)>1)", json!([key]))?;
                     self.exec("DELETE FROM conversations WHERE phone=?", json!([key]))?;
                 }
                 self.exec("DELETE FROM thread_meta WHERE thread_key=?", json!([key]))?;
@@ -159,10 +167,12 @@ impl Ui<'_> {
                 let key = s(&a[1]).to_owned();
                 let dir = s(&a[2]); // "left" | "right"
                 let pref_key = if dir == "left" { "swipeLeft" } else { "swipeRight" };
-                let default_act = if dir == "left" { "archive" } else { "unread" };
+                let default_act = if dir == "left" { "category" } else { "archive" };
                 let choice = self.p[pref_key].as_str().filter(|x| !x.is_empty()).unwrap_or(default_act);
                 match choice {
-                    "archive" => self.parity(&json!(["archiveThread", key]))?,
+                    "archive" => self.parity(&json!(["archiveThread", key, self.nav["page"]!="Archive",a[3]]))?,
+                    "category"=>self.hub(&json!(["hubCategory",key,a[3]]))?,
+                    "mute"=>self.parity(&json!(["muteThread",key]))?,
                     "delete" => self.parity(&json!(["deleteThread", key]))?,
                     "unread" => self.parity(&json!(["toggleUnread", key]))?,
                     "pin" => self.parity(&json!(["pinThread", key]))?,
@@ -392,11 +402,12 @@ impl Ui<'_> {
             }
             "swipeSetting" => {
                 let key = s(&a[1]).to_owned(); // swipeLeft or swipeRight
-                let choices = ["archive", "delete", "unread", "pin", "none"];
+                let choices = hub::SWIPES;
                 let idx = num(&self.fields[&key]) as usize;
                 let val = choices.get(idx).copied().unwrap_or("archive");
-                self.store(json!({ key: val }))?;
+                self.store(json!({ (key): val }))?;
                 self.toast("Swipe action saved");
+                self.refresh();
             }
             "calendarScreen" => {
                 let thread = s(&a[1]).to_owned();

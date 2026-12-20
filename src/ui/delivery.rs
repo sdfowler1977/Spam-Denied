@@ -160,7 +160,7 @@ impl Store<'_, '_> {
         Ok(json!([route, prompt["prompt"]]))
     }
     fn finish(&mut self, id: &V, v: &V) -> Result {
-        let rows=self.query("SELECT m.sender,m.body,m.category,m.stamp,m.seen,l.subscription,m.source,m.reason,d.deadline FROM delivery d JOIN messages m ON m.id=d.id LEFT JOIN local_sms l ON l.message_id=m.id WHERE m.id=?",json!([id]))?;
+        let rows=self.query("SELECT m.sender,m.body,m.category,m.stamp,m.seen,l.subscription,m.source,m.reason,d.deadline,CASE WHEN m.thread IN (SELECT thread FROM members GROUP BY thread HAVING count(*)>1) THEN m.thread ELSE 0 END FROM delivery d JOIN messages m ON m.id=d.id LEFT JOIN local_sms l ON l.message_id=m.id WHERE m.id=?",json!([id]))?;
         let m = &rows[0];
         if m.is_null() {
             return Ok(());
@@ -179,6 +179,19 @@ impl Store<'_, '_> {
             self.exec("UPDATE messages SET reason='MMS download failed' WHERE id=?", json!([id]))?;
         }
         let key = s(&m[0]);
+        // Only a new arrival restores a manually archived conversation. A
+        // group message must never restore an unrelated one-to-one thread.
+        let group=num(&m[9]);
+        let thread=if group>0 { format!("group:{group}") } else {key.to_owned()};
+        let meta=self.query("SELECT archived,muted FROM thread_meta WHERE thread_key=?",json!([thread]))?;
+        if meta[0][0]==1 {
+            if group>0 {
+                self.exec("UPDATE messages SET archived=0 WHERE thread=? AND id<>?",json!([group,id]))?;
+            }else{
+                self.exec("UPDATE messages SET archived=0 WHERE sender=? AND id<>? AND source IN ('SMS','MMS','Sent') AND thread NOT IN (SELECT thread FROM members GROUP BY thread HAVING count(*)>1)",json!([key,id]))?;
+            }
+            self.exec("UPDATE thread_meta SET archived=0 WHERE thread_key=?",json!([thread]))?;
+        }
         let quiet=if mms_failed {false} else {self.claim(id,m,v)?};
         let choice = handle(&json!({"op":"delivery","category":m[2],"quarantine":v["hold"]}))?;
         if m[5].is_number()
@@ -189,7 +202,8 @@ impl Store<'_, '_> {
             self.exec("DELETE FROM local_sms WHERE message_id=?", json!([id]))?;
         }
         self.exec("DELETE FROM delivery WHERE id=?", json!([id]))?;
-        if !quiet && (choice["alert"] == true || s(&m[6]) == "MMS") && m[4] == 0 {
+        let digest=v["dailyDigest"]==true && (m[2]==4 || self.query("SELECT 1 FROM kw_events WHERE mid=? AND case_id>0",json!([id]))?[0].is_array());
+        if !quiet && !digest && meta[0][1]!=1 && (choice["alert"] == true || s(&m[6]) == "MMS") && m[4] == 0 {
             (self.0)(json!(["alert", id, m]))?;
         }
         if mms_failed {
@@ -310,6 +324,7 @@ impl Store<'_, '_> {
         if plan["auto"] == true {
             self.exec("INSERT OR IGNORE INTO conversations(phone) VALUES(?)", json!([key]))?;
             let sent=(self.0)(json!(["send", key, text, cfg[6], v["now"], cfg[4]]))?;
+            if sent.is_number(){self.exec("INSERT OR IGNORE INTO ai_activity(mid) VALUES(?)",json!([sent]))?;}
             if case["case"].is_number() && sent.is_number(){
                 self.exec("INSERT OR REPLACE INTO kw_events(mid,case_id) VALUES(?,?)",json!([sent,case["case"]]))?;
             }
@@ -322,7 +337,7 @@ impl Store<'_, '_> {
                 "UPDATE conversations SET draft=? WHERE phone=?",
                 json!([text, key]),
             )?;
-            if case["quiet"]!=true{(self.0)(json!(["notify", id, key]))?;}
+            if case["quiet"]!=true && !(v["dailyDigest"]==true && (case.is_object() || self.query("SELECT 1 FROM messages WHERE id=? AND category=4",json!([id]))?[0].is_array())){(self.0)(json!(["notify", id, key]))?;}
             return Ok(json!("Draft ready"));
         }
         Ok(V::Null)
@@ -363,6 +378,16 @@ pub(super) fn work(v: &V, host: &mut Host<'_>) -> Result<V> {
                 return db.answer_latest(&key, v);
             }
         }
+        "takeOver"=>{
+            let mut ai=super::ai_contacts::AiStore{host:&mut *db.0};
+            ai.exclude(&key,"")?;
+            db.exec("UPDATE conversations SET ai_takeover_mode='OFF',generation=generation+1,streak=0,draft='' WHERE phone=?",json!([key]))?;
+            db.exec("DELETE FROM replies WHERE phone=?",json!([key]))?;
+            db.exec("DELETE FROM engine_timers WHERE key=?",json!([key]))?;
+            db.exec("UPDATE kw_cases SET state='Taken over' WHERE phone=? AND state='Active'",json!([key]))?;
+            (db.0)(json!(["aiNote",key,"Taken over"]))?;
+        }
+        "digest"=>return super::hub::digest(&mut *db.0,num(&r[1]),num(&r[2])),
         "agentRead" => return db.cfg(&key),
         "replyNow" => {
             let stored = db.cfg(&key)?;

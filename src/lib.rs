@@ -296,6 +296,7 @@ pub fn run(v: &V) -> Result<V, String> {
         return r;
     }
     match s(&v["op"]) {
+        "message_channel" => return phone::message_channel(v),
         "sms_parts" => return Ok(json!(sms::parts(s(&v["body"])))),
         "compose_check" | "draft_reply" | "reply_policy" | "reply_options" | "normalize" | "carrier_followup"
         | "inbound" | "reputation_request" | "phone_policy" | "feed" | "delivery" => {

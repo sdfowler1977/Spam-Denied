@@ -1,4 +1,24 @@
 use super::*;
+// Android fixes importance when a channel is first registered. Reuse the
+// existing ID where its original importance matches the requested behavior.
+pub(crate) fn message_channel(v: &V) -> Result<V, String> {
+    let i = v["category"].as_u64().filter(|n| *n < CATS.len() as u64)
+        .ok_or("Unknown message category")? as usize;
+    let banner = v["banner"].as_bool().unwrap_or(i == 0);
+    let legacy = format!("sms{i}");
+    let original_banner = matches!(i, 0 | 2 | 3);
+    let id = if banner == original_banner || v["legacyImportance"] == 0 {
+        legacy
+    } else if banner {
+        format!("sms{i}.banner")
+    } else {
+        format!("sms{i}.shade")
+    };
+    let importance = if banner { 4 } else if i == 4 { 2 } else { 3 };
+    let name = format!("{} · {}", CATS[i], if banner { "Banners" } else { "Notification shade" });
+    Ok(json!({"id":id, "name":name, "importance":importance}))
+}
+
 pub(crate) fn addr(raw: &str) -> String {
     if let Some(d) = digits(raw) {
         return format!("+1{d}");

@@ -308,7 +308,80 @@ Automations    {} on of {} · {} scheduled{}{}",
                     self.smart();
                 }
             }
-            "alerts" => self.show("SMS alerts", CATS.iter().enumerate().map(|(i, t)| self.toggle(&format!("alert{i}"), t, i != 4 && i != 1)).collect()),
+            "bannerChoice" => {
+                let i = a[1].as_u64().filter(|v| *v < CATS.len() as u64).ok_or("Unknown category")?;
+                let field = format!("banner{i}");
+                let enabled = flag(&self.fields[&field]);
+                let mut patch = json!({(field):enabled});
+                if enabled { patch[format!("alert{i}")] = json!(true); }
+                self.store(patch)?;
+                self.act(&json!(["refreshPreviews"]))?;
+            }
+            "messagePreviews" | "refreshPreviews" => {
+                let state = self.call(json!(["messageChannels"]))?;
+                if key == "refreshPreviews" { self.close(1); }
+                let mut n = vec![
+                    note("A banner shows the sender and text while your phone is unlocked. Pull down and expand it to read longer messages."),
+                    note("Turning a banner on enables alerts for that category. Turning it off keeps enabled alerts in the shade. Muted conversations and silent screening stay quiet."),
+                ];
+                if state["enabled"] == false {
+                    n.push(accent("Android notifications are off. Allow them in app notification settings."));
+                }
+                if state["paused"] == true {
+                    n.push(note("Do Not Disturb or a phone mode may suppress banners."));
+                }
+                n.push(primary("Test General notification", json!(["testBanner"])));
+                for (i, title) in CATS.iter().enumerate() {
+                    let enabled = self.p[format!("alert{i}")].as_bool().unwrap_or(i != 1 && i != 4);
+                    let field = format!("banner{i}");
+                    let banner = self.p[&field].as_bool().unwrap_or(i == 0);
+                    n.push(check(&field, &format!("{title} banner"), banner, json!(["bannerChoice", i])));
+                    let channel = &state["channels"][i];
+                    let label = match channel["importance"].as_i64() {
+                        Some(0) => "Blocked in Android",
+                        Some(1 | 2) => "Silent in Android",
+                        Some(3) => "Standard alert",
+                        Some(4..) => "High importance",
+                        _ if banner => "Banner requested",
+                        _ => "Shade only",
+                    };
+                    n.push(button(format!("Android settings · {label}"), json!(["openMessageChannel", i])));
+                    if banner && matches!(channel["importance"].as_i64(), Some(0..=3)) {
+                        n.push(note("Android is limiting this banner. Tap Android settings and allow alerts and pop-ups."));
+                    } else if !banner && channel["importance"].as_i64().unwrap_or(0) >= 4 {
+                        n.push(note("Android has raised the importance of this channel. Disable pop-ups there for shade only."));
+                    }
+                    if !enabled { n.push(note("SMS alerts off in Spam Denied")); }
+                }
+                n.push(link("Choose which categories notify", "alerts"));
+                n.push(link("App notification settings", "notification"));
+                n.push(note("The test uses sample text and sends no SMS. On Galaxy phones, check Notification pop-up style in the app’s notification settings."));
+                n.push(link("Refresh status", "refreshPreviews"));
+                self.show("Message banners", n);
+            }
+            "openMessageChannel" => {
+                let category = a[1].as_u64().filter(|v| *v < CATS.len() as u64).ok_or("Unknown category")?;
+                self.call(json!(["openMessageChannel", category]))?;
+            }
+            "testBanner" => {
+                let state = self.call(json!(["messageChannels"]))?;
+                if state["enabled"] == false {
+                    self.call(json!(["notification"]))?;
+                } else if state["channels"][0]["importance"] == 0 {
+                    self.call(json!(["openMessageChannel", 0]))?;
+                } else if self.p["alert0"] == false {
+                    self.toast("Turn on General alerts to preview normal texts.");
+                    self.act(&json!(["alerts"]))?;
+                } else {
+                    self.call(json!(["sampleNotification", 0, "Spam Denied test",
+                        "Here’s how a new text looks. Pull down the notification shade and expand this message to read the rest without opening the app. This is a local test."]))?;
+                }
+            }
+            "alerts" => {
+                let mut n: Nodes = CATS.iter().enumerate().map(|(i, t)| self.toggle(&format!("alert{i}"), t, i != 4 && i != 1)).collect();
+                n.push(link("Message banners by category", "messagePreviews"));
+                self.show("SMS alerts", n);
+            }
             "chats" => self.show(
                 "Notification access",
                 vec![

@@ -382,6 +382,32 @@ final class Platform {
       case "applyTheme":c.applyTheme();break;
       case "pickAvatar":c.pickAvatar(r.getString(1));break;
       case "clearAvatar":c.clearAvatar(r.getString(1));break;
+      case "messageChannels":{
+        NotificationManager nm=c.getSystemService(NotificationManager.class);
+        JSONArray channels=a();
+        for(int index=0;index<cats.length;index++){
+          NotificationChannel ch=nm.getNotificationChannel(messageSpec(nm,index).getString("id"));
+          channels.put(ch==null?j():j("importance",ch.getImportance()));
+        }
+        int mode=nm.getCurrentInterruptionFilter();
+        return j("enabled",nm.areNotificationsEnabled(),"channels",channels,
+            "paused",mode!=NotificationManager.INTERRUPTION_FILTER_ALL&&mode!=NotificationManager.INTERRUPTION_FILTER_UNKNOWN);
+      }
+      case "openMessageChannel":{
+        String id=messageChannel(c.getSystemService(NotificationManager.class),r.getInt(1));
+        Intent settings=new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE,c.getPackageName()).putExtra(Settings.EXTRA_CHANNEL_ID,id);
+        try{c.startActivity(settings);}
+        catch(ActivityNotFoundException e){c.startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE,c.getPackageName()));}
+        break;
+      }
+      case "sampleNotification":{
+        NotificationManager nm=c.getSystemService(NotificationManager.class);
+        nm.notify("messagePreview",1,messagePreview(c,nm,r.getInt(1),r.getString(2),r.getString(3))
+            .setTimeoutAfter(60000).build());
+        break;
+      }
       case "notification":
         if(Build.VERSION.SDK_INT>=33&&!c.granted("POST_NOTIFICATIONS"))
           c.requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},12);

@@ -23,6 +23,7 @@ const INDEX: &[(&str, &str, &str, &str)] = &[
     ("Delivery queue", "Filter", "queue", ""),
     ("Test a message", "Filter", "test", ""),
     ("Ask about filtering", "Filter", "ask", ""),
+    ("Message previews · heads-up banners · pop-up test", "Message › Notifications", "messagePreviews", ""),
     ("Alert categories · which categories notify, junk and promotion notifications", "Message › Notifications", "alerts", ""),
     ("Notification permission & channels", "Message › Notifications", "notification", ""),
     ("Chat apps & duplicate alerts", "Message › Notifications", "chats", ""),
@@ -284,6 +285,7 @@ impl Ui<'_> {
                         json!(["button", "Data & diagnostics", ["settingsGroup", "Data & diagnostics"], false]),
                     ],
                     "Notifications" => vec![
+                        link("Message banners by category","messagePreviews"),
                         link("Daily spam digest","hubDigest"),
                         link("Alert categories", "alerts"),
                         link("Notification permission & channels", "notification"),

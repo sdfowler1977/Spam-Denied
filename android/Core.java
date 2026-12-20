@@ -347,17 +347,56 @@ class Core {
     if(sms && notify){
       if(wait){DispatchJob.schedule(c);Smart.drain(c);}
       else DispatchJob.finishMessage(c,id);
-    } else if(notify && !mms) alert(c,id,sender,body,cat);
+    } else if(notify && !mms) alert(c,id,sender,body,cat,false);
     refresh(c);
   }
 
-  static void alert(Context c,long id,String sender,String body,int cat){
+  static JSONObject messageSpec(NotificationManager nm,int cat)throws Exception{
+    String pref="banner"+cat;
+    NotificationChannel legacy=nm.getNotificationChannel("sms"+cat);
+    return (JSONObject)invoke("message_channel","category",cat,
+        "banner",p.contains(pref)?p.getBoolean(pref,false):JSONObject.NULL,
+        "legacyImportance",legacy==null?-1:legacy.getImportance());
+  }
+
+  static String messageChannel(NotificationManager nm,int cat)throws Exception{
+    JSONObject spec=messageSpec(nm,cat);
+    String id=spec.getString("id");
+    if(nm.getNotificationChannel(id)==null){
+      int importance=spec.getInt("importance");
+      NotificationChannel ch=new NotificationChannel(id,spec.getString("name"),importance);
+      ch.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
+      if(importance==NotificationManager.IMPORTANCE_HIGH){
+        ch.setSound(android.provider.Settings.System.DEFAULT_NOTIFICATION_URI,
+            new android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
+      }
+      nm.createNotificationChannel(ch);
+    }
+    return id;
+  }
+
+  static Notification.Builder messagePreview(Context c,NotificationManager nm,int cat,String title,String body)throws Exception{
+    String channel=messageChannel(nm,cat);
+    Notification hidden=new Notification.Builder(c,channel)
+        .setSmallIcon(android.R.drawable.ic_dialog_email)
+        .setContentTitle("New message").setCategory(Notification.CATEGORY_MESSAGE).build();
+    return new Notification.Builder(c,channel)
+        .setSmallIcon(android.R.drawable.ic_dialog_email)
+        .setContentTitle(title).setContentText(body)
+        .setStyle(new Notification.BigTextStyle().setBigContentTitle(title).bigText(body))
+        .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(hidden)
+        .setCategory(Notification.CATEGORY_MESSAGE).setAutoCancel(true);
+  }
+
+  static void alert(Context c,long id,String sender,String body,int cat,boolean threadOn)throws Exception{
     // Received or failed MMS notifies unless its thread is muted, whatever the category alerts say.
     boolean mms=false;
     try(Cursor sq=db.rawQuery("SELECT source FROM messages WHERE id=?",new String[]{Long.toString(id)})){
       mms=sq.moveToFirst()&&"MMS".equals(sq.getString(0));
     }catch(Exception ignored){}
-    if (!mms && !p.getBoolean("alert" + cat, cat != 1 && cat != 4)) return;
+    if (!threadOn && !mms && !p.getBoolean("alert" + cat, cat != 1 && cat != 4)) return;
     try(Cursor mq=db.rawQuery("SELECT muted FROM thread_meta WHERE thread_key=?",new String[]{sender})){
       if(mq.moveToFirst()&&mq.getInt(0)!=0)return;
     }catch(Exception ignored){}
@@ -372,29 +411,12 @@ class Core {
       }
     }catch(Exception ignored){}
     NotificationManager nm = c.getSystemService(NotificationManager.class);
-    String channel = "sms" + cat;
-    NotificationChannel ch = new NotificationChannel(channel, cats[cat], cat == 4 ? 2 : cat == 1 ? 3 : 4);
-    ch.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
-    nm.createNotificationChannel(ch);
     int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
     int mutFlags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE;
     PendingIntent open =
         PendingIntent.getActivity(
             c, (int) id, new Intent(c, Notice.class).putExtra("row", id), flags);
-    Person person = new Person.Builder().setName(displayName).build();
-    Person me = new Person.Builder().setName("Me").build();
-    Notification.MessagingStyle style = new Notification.MessagingStyle(me)
-        .addMessage(body, System.currentTimeMillis(), person);
-    Notification.Builder b =
-        new Notification.Builder(c, channel)
-            .setSmallIcon(android.R.drawable.ic_dialog_email)
-            .setContentTitle(displayName)
-            .setContentText(body)
-            .setStyle(style)
-            .setContentIntent(open)
-            .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setCategory(Notification.CATEGORY_MESSAGE)
-            .setAutoCancel(true);
+    Notification.Builder b=messagePreview(c,nm,cat,displayName,body).setContentIntent(open);
     RemoteInput ri = new RemoteInput.Builder("reply_text").setLabel("Reply").build();
     PendingIntent replyPi = PendingIntent.getBroadcast(
         c, (int) id + 100000,

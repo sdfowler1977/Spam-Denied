@@ -131,6 +131,7 @@ fn settings(p: &V) -> V {
         "alert2",
         "alert3",
         "alert4",
+        "banner0", "banner1", "banner2", "banner3", "banner4",
         "auto",
         "strictArea",
         "localJunk",

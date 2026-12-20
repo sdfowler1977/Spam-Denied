@@ -204,7 +204,15 @@ impl Store<'_, '_> {
         self.exec("DELETE FROM delivery WHERE id=?", json!([id]))?;
         let digest=v["dailyDigest"]==true && (m[2]==4 || self.query("SELECT 1 FROM kw_events WHERE mid=? AND case_id>0",json!([id]))?[0].is_array());
         if !quiet && !digest && meta[0][1]!=1 && (choice["alert"] == true || s(&m[6]) == "MMS") && m[4] == 0 {
-            (self.0)(json!(["alert", id, m]))?;
+            // Explicit conversation settings override category defaults only.
+            // They never override mute, silent case handling or the digest.
+            let setting = self.thread(&thread, "alerts");
+            if setting.as_deref() != Some("off") {
+                let text = if s(&m[1]).trim().is_empty() {
+                    if mms_failed { "Multimedia message download failed" } else { "Multimedia message" }
+                } else { s(&m[1]) };
+                (self.0)(json!(["alert", id, m, setting.as_deref() == Some("on"), text]))?;
+            }
         }
         if mms_failed {
             return Ok(());

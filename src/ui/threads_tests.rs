@@ -2189,3 +2189,48 @@ fn composer_keeps_typed_drafts_and_attachment_actions_in_direct_and_group_thread
         assert_eq!(editor[13],7);
     }
 }
+
+#[test]
+fn only_general_banners_default_on_and_categories_switch_independently() {
+    let p = Phone::new();
+    let view = p.screen(json!(["messagePreviews"]), json!({}), json!({}), json!({})).unwrap();
+    let toggles = all(&view["effects"], "switch");
+    assert_eq!(toggles.len(), 5);
+    for (i, toggle) in toggles.iter().enumerate() {
+        assert_eq!(toggle[3], i == 0);
+        let spec = crate::run(&json!({"op":"message_channel","category":i})).unwrap();
+        assert_eq!(spec["importance"] == 4, i == 0);
+        let changed = crate::run(&json!({"op":"message_channel","category":i,"banner":i!=0})).unwrap();
+        assert_ne!(spec["id"], changed["id"]);
+        assert_eq!(changed["importance"] == 4, i != 0);
+        let blocked = crate::run(&json!({"op":"message_channel","category":i,"legacyImportance":0})).unwrap();
+        assert_eq!(blocked["id"], format!("sms{i}"));
+    }
+    p.screen(toggles[1][4].clone(),json!({}),json!({}),json!({"banner1":true})).unwrap();
+    p.screen(toggles[0][4].clone(),json!({}),json!({}),json!({"banner0":false})).unwrap();
+    assert!(p.calls.borrow().contains(&json!(["save",{"alert1":true,"banner1":true}])));
+    assert!(p.calls.borrow().contains(&json!(["save",{"banner0":false}])));
+    p.screen(json!(["testBanner"]),json!({}),json!({}),json!({})).unwrap();
+    assert!(p.calls.borrow().iter().any(|v|v[0]=="sampleNotification" && v[1]==0));
+    assert!(!p.calls.borrow().iter().any(|v|v[0]=="send"));
+}
+
+#[test]
+fn conversation_alert_settings_apply_before_posting_previews() {
+    let p=Phone::new();
+    for (stamp,setting) in [(1,"off"),(2,"on")] {
+        p.exec("INSERT OR REPLACE INTO thread_settings(phone,key,value) VALUES(?,'alerts',?)",&json!([ALICE,setting]));
+        let id=p.text(ALICE,"Dinner at six?",stamp,"SMS",0);
+        p.exec("UPDATE messages SET seen=0 WHERE id=?",&json!([id]));
+        p.exec("INSERT INTO delivery VALUES(?,0)",&json!([id]));
+        p.calls.borrow_mut().clear();
+        p.background(json!(["finish",id]),json!({"primary":true}));
+        let calls=p.calls.borrow();
+        let notification=calls.iter().find(|r|r[0]=="alert");
+        assert_eq!(notification.is_some(),setting=="on");
+        if let Some(v)=notification {
+            assert_eq!(v[3],true);
+            assert_eq!(v[4],"Dinner at six?");
+        }
+    }
+}

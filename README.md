@@ -6,6 +6,9 @@ Spam Denied filters SMS and screens incoming calls on Android 10 and later, on A
 
 ## New in source, pending APK rebuild
 
+- **Settings → Message → Notifications → Message banners by category** controls pop-up previews. General starts on. Promotion, Notification, Transaction and Junk start off. Enabling a banner enables alerts for that category. Disabling a banner leaves enabled alerts available in the shade. Muting and silent screening still apply.
+- **Test General notification** posts sample text locally for one minute. Pull down and expand the alert to read it. Check the category’s Android settings if you only see an icon. Android controls whether a banner appears, how long it stays, and lock-screen visibility.
+
 - Tap the message field to write across the full bar. The plus button opens attachments. Tap **AI → Suggest replies** for suggestions in direct conversations. In groups, **AI** opens the conversation summary. Longer drafts grow up to seven visible lines and then scroll.
 
 - Swipe right to archive a conversation. Swipe right in Archive to restore it. Swipe left to choose General, Promotion, Notification, Transaction or Spam (Junk). This updates current messages and leaves future filtering rules alone. Existing gesture choices are respected. Change either direction under **Settings → Message → Conversation list**.

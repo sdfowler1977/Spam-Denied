@@ -67,7 +67,7 @@ public final class DispatchJob extends JobService {
         }
         case "alert":{
           JSONArray m=r.getJSONArray(2);
-          try{alert(c,r.getLong(1),m.getString(0),m.getString(1),m.getInt(2));}catch(Exception e){error(c,e);}
+          try{alert(c,r.getLong(1),m.getString(0),r.getString(4),m.getInt(2),r.getBoolean(3));}catch(Exception e){error(c,e);}
           break;
         }
         case "schedule":schedule(c);break;

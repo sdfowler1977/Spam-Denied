@@ -1,5 +1,11 @@
 # Spam Denied
 
+## Download
+
+**[Download Latest APK (Spam-Denied-latest.apk)](https://github.com/sdfowler1977/Spam-Denied/releases/latest/download/Spam-Denied-latest.apk)** (commit `153a165`, signed)
+
+[All Releases](https://github.com/sdfowler1977/Spam-Denied/releases)
+
 [Spam-Denied-0.01.016.apk](distribution/Spam-Denied-0.01.016.apk) · [Verification](TESTING.md) · [Android boundary](review/rust-boundary.md) · [Store copy](STORE.md)
 
 Spam Denied filters unwanted texts, screens calls and can keep suspected scammers talking while you get on with your day. Choose which pitches the AI answers, what it should find out and when it should stop.

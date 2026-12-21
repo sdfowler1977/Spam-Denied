@@ -5,6 +5,8 @@ const PAGE: i64 = 60;
 // Android group threads (more than one member) are their own conversation. A one-to-one
 // thread is its number, so texts, MMS and chat messages joined to that thread share it.
 const GROUPS: &str = "(SELECT thread FROM members GROUP BY thread HAVING count(*)>1)";
+/// Rows from saved contacts (or group threads with a saved member); takes two JSON-list args.
+const CONTACT_ROWS: &str = "(sender IN (SELECT value FROM json_each(?)) OR (thread > 0 AND thread IN (SELECT value FROM json_each(?))))";
 const KEY: &str = "CASE WHEN thread IN (SELECT thread FROM members GROUP BY thread HAVING count(*)>1) THEN 't'||thread ELSE sender||'|'||(CASE WHEN thread>0 OR source IN ('SMS','Sent','MMS') THEN 'SMS' ELSE source END) END";
 
 /// The app a chat notification came from, as people call it.
@@ -63,6 +65,24 @@ fn active_cats(nav: &V) -> Vec<String> {
         .collect()
 }
 
+fn json_list(s: &str) -> Vec<V> {
+    serde_json::from_str::<V>(s).map(|v| items(&v).to_vec()).unwrap_or_default()
+}
+
+fn contact_row(sender: &str, tid: i64, contacts: &(String, String)) -> bool {
+    json_list(&contacts.0).iter().any(|x| s(x) == sender)
+        || (tid > 0 && json_list(&contacts.1).iter().any(|x| num(x) == tid))
+}
+
+/// Category badge text: a saved contact's General (untagged) message reads "Contacts".
+fn category_label(category: &V, contact: bool) -> String {
+    if contact && num(category) == 0 {
+        "Contacts".to_owned()
+    } else {
+        cat(category).to_owned()
+    }
+}
+
 fn selection(nav: &V, p: &V, named: &V, has_delivery: bool, contacts: &(String, String)) -> (String, Vec<String>) {
     let page = s(&nav["page"]);
     let search = s(&nav["search"]);
@@ -93,6 +113,7 @@ fn selection(nav: &V, p: &V, named: &V, has_delivery: bool, contacts: &(String, 
     } else if p["source"] == "Chats" {
         sql.push_str(" AND source NOT IN ('SMS','MMS','Sent')");
     }
+    let mut general_selected = false;
     if !cats.is_empty() && !everywhere && page != "Junk" {
         let idxs: Vec<String> = cats
             .iter()
@@ -101,6 +122,14 @@ fn selection(nav: &V, p: &V, named: &V, has_delivery: bool, contacts: &(String, 
         if !idxs.is_empty() {
             sql.push_str(&format!(" AND category IN ({})", idxs.join(",")));
         }
+        general_selected = cats.iter().any(|c| c == "General");
+    }
+    // General is the catch-all for non-contacts without another tag: saved
+    // contacts never appear under General.
+    if general_selected {
+        sql.push_str(&format!(" AND NOT (category=0 AND {CONTACT_ROWS})"));
+        args.push(contacts.0.clone());
+        args.push(contacts.1.clone());
     }
     let f = s(&nav["filter"]);
     if f == "Contacts" {
@@ -114,6 +143,11 @@ fn selection(nav: &V, p: &V, named: &V, has_delivery: bool, contacts: &(String, 
         sql.push_str(" AND starred=1");
     } else if let Some(i) = CATS.iter().position(|t| t == &f) {
         sql.push_str(&format!(" AND category={i}"));
+        if i == 0 {
+            sql.push_str(&format!(" AND NOT {CONTACT_ROWS}"));
+            args.push(contacts.0.clone());
+            args.push(contacts.1.clone());
+        }
     }
     match s(&nav["searchFilter"]) {
         "Unread" => sql.push_str(" AND seen=0"),
@@ -170,6 +204,11 @@ impl Ui<'_> {
     }
     /// JSON lists for the Contacts tab: stored senders that match a saved phone
     /// contact, and group threads that include at least one saved contact.
+    /// Whether a stored message belongs to a saved contact, from `contact_filter` lists.
+    fn is_contact_message(&mut self, sender: &str, tid: i64) -> Result<bool> {
+        let contacts = self.contact_filter()?;
+        Ok(contact_row(sender, tid, &contacts))
+    }
     fn contact_filter(&mut self) -> Result<(String, String)> {
         use super::ai_contacts::ai_key;
         let mut keys: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -264,7 +303,9 @@ impl Ui<'_> {
         } else {
             std::collections::HashSet::new()
         };
-        let contacts = if s(&self.nav["filter"]) == "Contacts" { self.contact_filter()? } else { ("[]".to_owned(), "[]".to_owned()) };
+        // Saved contacts are needed for the Contacts tab, to keep them out of
+        // General, and to label their General messages "Contacts".
+        let contacts = self.contact_filter()?;
         let (sql, params) = selection(&self.nav, &self.p, &named, has_delivery, &contacts);
         let fast_key = if group_threads.is_empty() {
             "sender||'|'||(CASE WHEN thread>0 OR source IN ('SMS','Sent','MMS') THEN 'SMS' ELSE source END)"
@@ -372,7 +413,7 @@ impl Ui<'_> {
             let card = json!([
                 "card",
                 heading,
-                cat(&m[2]),
+                category_label(&m[2], contact_row(from, tid, &contacts)),
                 m[2],
                 preview,
                 m[3],
@@ -693,7 +734,12 @@ impl Ui<'_> {
         self.call(json!(["mark", id, true]))?;
         let source = s(&m[4]);
         let mut n = vec![
-            json!(["category", format!("{}  ·  {}", cat(&m[2]), s(&m[5])), m[2]]),
+            {
+                let info = self.query("SELECT sender,thread FROM messages WHERE id=?", json!([id]))?;
+                let contact = items(&info).first().is_some_and(|r| r.is_array())
+                    && self.is_contact_message(s(&info[0][0]), num(&info[0][1]))?;
+                json!(["category", format!("{}  ·  {}", category_label(&m[2], contact), s(&m[5])), m[2]])
+            },
             json!(["date", m[3], source]),
             label(s(&m[1]), 18, "select"),
             button(

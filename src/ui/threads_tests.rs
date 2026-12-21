@@ -2328,3 +2328,58 @@ fn saved_contacts_get_no_ai_reply_unless_that_contact_or_all_contacts_is_turned_
     incoming(&phone, ALICE, "Hello again", 8000, "SMS");
     assert_eq!(queued(&phone, ALICE), 0, "contact switched off stays off even when all contacts are allowed");
 }
+
+// ---- Saved contacts are labeled Contacts and never listed under General ----
+fn card_labels(screen: &V) -> Vec<(String, String)> {
+    all(screen, "card").iter().map(|c| (s(&c[7][1]).to_owned(), s(&c[2]).to_owned())).collect()
+}
+fn tap_tab(phone: &Phone, tab: &str) -> V {
+    phone.screen(json!(["toggleCat", tab]), json!({}), json!({"receive": true}), json!({})).unwrap()["state"].clone()
+}
+
+#[test]
+fn saved_contacts_read_contacts_and_general_holds_only_untagged_non_contacts() {
+    let mut phone = Phone::new();
+    phone.names = json!({(ALICE): "Alice Smith"});
+    let alice = phone.text(ALICE, "Lunch at noon?", 1000, "SMS", 0); // saved contact, untagged
+    phone.text(BOB, "Hey, is this Sam?", 2000, "SMS", 0); // non-contact, untagged
+    phone.text("+18005550001", "Your package shipped", 3000, "SMS", 2); // Notification
+    let prefs = json!({"receive": true});
+
+    // Default Contacts tab: the saved contact is labeled Contacts.
+    let contacts = card_labels(&phone.main(json!({}), prefs.clone()));
+    assert_eq!(contacts, vec![(ALICE.to_owned(), "Contacts".to_owned())], "{contacts:?}");
+
+    // All: everything, with the contact labeled Contacts and the stranger General.
+    let all_cards = card_labels(&phone.main(tap_tab(&phone, "All"), prefs.clone()));
+    assert_eq!(all_cards.len(), 3, "{all_cards:?}");
+    assert!(all_cards.contains(&(ALICE.to_owned(), "Contacts".to_owned())), "{all_cards:?}");
+    assert!(all_cards.contains(&(BOB.to_owned(), "General".to_owned())), "{all_cards:?}");
+    assert!(!all_cards.iter().any(|(who, l)| l == "General" && who == ALICE), "{all_cards:?}");
+
+    // General: only untagged non-contacts.
+    let general = card_labels(&phone.main(tap_tab(&phone, "General"), prefs.clone()));
+    assert_eq!(general, vec![(BOB.to_owned(), "General".to_owned())], "{general:?}");
+
+    // General + Notification multi-select still leaves the saved contact out.
+    let nav = phone.screen(json!(["toggleCat", "Notification"]), tap_tab(&phone, "General"), prefs.clone(), json!({})).unwrap()["state"].clone();
+    let both = card_labels(&phone.main(nav, prefs.clone()));
+    assert_eq!(both.len(), 2, "{both:?}");
+    assert!(!both.iter().any(|(who, _)| who == ALICE), "{both:?}");
+
+    // Message detail header for the saved contact reads Contacts.
+    let detail = phone.screen(json!(["view", alice]), json!({}), prefs.clone(), json!({})).unwrap().to_string();
+    assert!(detail.contains("Contacts  ·  "), "{detail}");
+    assert!(!detail.contains("General  ·  "), "{detail}");
+}
+
+#[test]
+fn a_saved_contact_recategorized_to_promotion_keeps_that_tag() {
+    let mut phone = Phone::new();
+    phone.names = json!({(ALICE): "Alice Smith"});
+    phone.text(ALICE, "Sale at my shop", 1000, "SMS", 1);
+    let cards = card_labels(&phone.main(tap_tab(&phone, "All"), json!({"receive": true})));
+    assert_eq!(cards, vec![(ALICE.to_owned(), "Promotion".to_owned())], "{cards:?}");
+    let contacts = card_labels(&phone.main(json!({}), json!({"receive": true})));
+    assert_eq!(contacts.len(), 1, "still a saved contact under Contacts");
+}

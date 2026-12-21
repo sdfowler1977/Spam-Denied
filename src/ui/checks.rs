@@ -37,10 +37,10 @@ fn navigation_and_storage_queries_follow_the_screen() {
         let next = ui(act, json!({}), json!({}), json!([]));
         assert_eq!(next["view"]["state"]["page"], key);
     }
-    let q = json!({"action":["main"],"state":{"search":"a' OR 1=1","page":"Junk"},"prefs":{"group":true},"replies":[[],[],[],[]]});
+    let q = json!({"action":["main"],"state":{"search":"a' OR 1=1","page":"Junk"},"prefs":{"group":true},"replies":[[],[],[],[],[],[],[],[],[]]});
     let v = preview(&q).unwrap();
     assert_eq!(v["calls"][0], json!(["contactSearch", "a' OR 1=1"]));
-    let stmt = &v["calls"][3];
+    let stmt = items(&v["calls"]).iter().find(|c| c[0] == "query" && s(&c[1]).starts_with("SELECT sender,body,category")).unwrap();
     assert!(s(&stmt[1]).contains("category=4"));
     assert!(!s(&stmt[1]).contains("OR 1=1"));
     assert_eq!(stmt[2], json!(["a' OR 1=1", "a' OR 1=1", "[]"]));

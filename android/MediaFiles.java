@@ -17,7 +17,7 @@ import org.json.*;
 // single extracted part, never the enclosing message or the SMS database.
 public final class MediaFiles extends ContentProvider {
   static File file(Context c,String name)throws FileNotFoundException{
-    if(name==null||!name.matches("(?i)[0-9a-zA-Z_-]{1,48}\\.(pdu|tmp|send|att|jpg|jpeg|png|webp|gif|m4a|3gp|mp4|mp3|ogg|pdf|docx|txt|[0-9]{1,3})"))throw new FileNotFoundException();
+    if(name==null||!name.matches("(?i)[0-9a-zA-Z_-]{1,48}\\.(pdu|tmp|send|att|jpg|jpeg|png|webp|gif|heic|heif|bmp|m4a|3gp|mp4|webm|mov|mkv|m4v|mp3|ogg|wav|aac|amr|pdf|docx|txt|[0-9]{1,3})"))throw new FileNotFoundException();
     File dir=new File(c.getFilesDir(),"media");dir.mkdirs();
     return new File(dir,name);
   }
@@ -42,11 +42,21 @@ public final class MediaFiles extends ContentProvider {
     if(low.endsWith(".png"))return "image/png";
     if(low.endsWith(".webp"))return "image/webp";
     if(low.endsWith(".gif"))return "image/gif";
+    if(low.endsWith(".heic"))return "image/heic";
+    if(low.endsWith(".heif"))return "image/heif";
+    if(low.endsWith(".bmp"))return "image/bmp";
     if(low.endsWith(".3gp"))return "video/3gpp";
     if(low.endsWith(".mp4"))return "video/mp4";
+    if(low.endsWith(".webm"))return "video/webm";
+    if(low.endsWith(".mov"))return "video/quicktime";
+    if(low.endsWith(".mkv"))return "video/x-matroska";
+    if(low.endsWith(".m4v"))return "video/x-m4v";
     if(low.endsWith(".m4a"))return "audio/mp4";
     if(low.endsWith(".mp3"))return "audio/mpeg";
     if(low.endsWith(".ogg"))return "audio/ogg";
+    if(low.endsWith(".wav"))return "audio/wav";
+    if(low.endsWith(".aac"))return "audio/aac";
+    if(low.endsWith(".amr"))return "audio/amr";
     if(low.endsWith(".pdf"))return "application/pdf";
     if(low.endsWith(".docx"))return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
     if(low.endsWith(".txt"))return "text/plain";

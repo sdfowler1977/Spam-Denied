@@ -172,6 +172,37 @@ fn thread_source(v: &V) -> &str {
     }
 }
 
+/// Classify an attachment for direct one-tap rendering and playback.
+pub(super) fn attachment_kind(mime: &str, name: &str, path: &str) -> &'static str {
+    let m = mime.trim().to_ascii_lowercase();
+    if m.starts_with("image/") {
+        return "image";
+    }
+    if m.starts_with("video/") {
+        return "video";
+    }
+    if m.starts_with("audio/") {
+        return "audio";
+    }
+    let has_ext = |value: &str, exts: &[&str]| {
+        let low = value.trim().to_ascii_lowercase();
+        exts.iter().any(|ext| low.ends_with(ext))
+    };
+    const IMAGES: &[&str] = &[".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".heif", ".bmp"];
+    const VIDEOS: &[&str] = &[".mp4", ".3gp", ".3gpp", ".webm", ".mkv", ".mov", ".m4v"];
+    const AUDIO: &[&str] = &[".m4a", ".mp3", ".ogg", ".wav", ".aac", ".amr", ".opus"];
+    if has_ext(name, IMAGES) || has_ext(path, IMAGES) {
+        return "image";
+    }
+    if has_ext(name, VIDEOS) || has_ext(path, VIDEOS) {
+        return "video";
+    }
+    if has_ext(name, AUDIO) || has_ext(path, AUDIO) {
+        return "audio";
+    }
+    "file"
+}
+
 impl Ui<'_> {
     /// Members of an Android group thread, or none for a one-to-one thread.
     pub(super) fn members(&mut self, thread: i64) -> Result<Vec<String>> {
@@ -496,7 +527,19 @@ impl Ui<'_> {
             let in_list = ids.join(",");
             if let Ok(arows) = self.query(&format!("SELECT message_id,name,mime,path,text FROM attachments WHERE message_id IN ({in_list}) ORDER BY id"), json!([])) {
                 for ar in items(&arows) {
-                    att_map.entry(num(&ar[0])).or_default().push(json!({"name":ar[1],"mime":ar[2],"path":ar[3],"text":ar[4]}));
+                    let kind = attachment_kind(s(&ar[2]), s(&ar[1]), s(&ar[3]));
+                    let tap = match kind {
+                        "audio" => json!(["playAudio", ar[3]]),
+                        _ => json!(["openAttachment", ar[3], ar[2]]),
+                    };
+                    att_map.entry(num(&ar[0])).or_default().push(json!({
+                        "name": ar[1],
+                        "mime": ar[2],
+                        "path": ar[3],
+                        "text": ar[4],
+                        "kind": kind,
+                        "tap": tap,
+                    }));
                 }
             }
             if let Ok(frows) = self.query(&format!("SELECT id,starred,delivered FROM messages WHERE id IN ({in_list})"), json!([])) {
@@ -540,7 +583,14 @@ impl Ui<'_> {
             let ents = crate::entities::detect_json(s(&m[1]), now, zone);
             let atts = att_map.remove(&mid).unwrap_or_default();
             let failed = out && (s(&m[5]) == "Send failed" || s(&m[5]).starts_with("Not sent"));
-            n.push(json!(["bubble", m[1], m[3], out, m[2], ["select", m[8]], status, chosen, ents, atts, starred, failed, m[8], ["View full message", ["view", m[8]]]]));
+            // Pictures and videos open directly on one tap without a "View full message" prompt.
+            let has_non_visual = atts.iter().any(|a| !matches!(s(&a["kind"]), "image" | "video"));
+            let full_action = if !atts.is_empty() && has_non_visual {
+                json!(["View full message", ["view", m[8]]])
+            } else {
+                V::Null
+            };
+            n.push(json!(["bubble", m[1], m[3], out, m[2], ["select", m[8]], status, chosen, ents, atts, starred, failed, m[8], full_action]));
         }
         if let Ok(srows) = self.query("SELECT id,body,due FROM scheduled_sends WHERE phone=? AND status='pending' ORDER BY due", json!([who])) {
             for sr in items(&srows) {
@@ -908,9 +958,11 @@ impl Ui<'_> {
                     "thread" => {
                         self.nav["threadSearch"] = json!("");
                         self.nav["selected"] = json!("");
+                        self.nav["selectedList"] = json!([]);
                         self.nav["thread"] = a[1].clone();
                         self.nav["source"] = a[2].clone();
                         self.nav["threadLimit"] = json!(0);
+                        self.out.push(json!(["scrollBottom"]));
                     }
                     "group" => {
                         self.nav["limit"] = json!(0);
@@ -1014,9 +1066,10 @@ impl Ui<'_> {
                 self.show("Filters", n);
             }
             "openNotice" => {
-                // A tapped message notification opens that sender's conversation thread.
+                // A tapped message notification opens that sender's conversation thread
+                // scrolled straight to the bottom / newest target message.
                 let id = a[1].clone();
-                let m = self.query("SELECT sender,source,thread FROM messages WHERE id=?", json!([id]))?;
+                let m = self.query("SELECT sender,source,thread,stamp FROM messages WHERE id=?", json!([id]))?;
                 if items(&m).first().is_none_or(|r| !r.is_array()) {
                     self.nav = json!({"page":"Inbox"});
                     return self.main_view();
@@ -1024,13 +1077,24 @@ impl Ui<'_> {
                 let sender = s(&m[0][0]).to_owned();
                 let source = s(&m[0][1]).to_owned();
                 let tid = num(&m[0][2]);
+                let stamp = num(&m[0][3]);
                 let group = tid > 0 && !items(&self.query("SELECT thread FROM members WHERE thread=? GROUP BY thread HAVING count(*)>1", json!([tid]))?).is_empty();
                 self.call(json!(["mark", id, true]))?;
                 self.close(255);
                 self.nav = json!({"page":"Inbox"});
                 self.nav["threadSearch"] = json!("");
                 self.nav["selected"] = json!("");
-                self.nav["threadLimit"] = json!(0);
+                self.nav["selectedList"] = json!([]);
+                let newer = if group {
+                    num(&self.query("SELECT count(*) FROM messages WHERE thread=?1 AND (stamp>?2 OR (stamp=?2 AND id>?3))", json!([tid, stamp, id]))?[0][0])
+                } else {
+                    num(&self.query("SELECT count(*) FROM messages WHERE sender=?1 AND (stamp>?2 OR (stamp=?2 AND id>?3))", json!([sender, stamp, id]))?[0][0])
+                };
+                self.nav["threadLimit"] = if newer >= PAGE {
+                    json!(((newer / PAGE) + 1) * PAGE)
+                } else {
+                    json!(0)
+                };
                 if group {
                     self.nav["thread"] = json!(format!("group:{tid}"));
                     self.nav["source"] = json!("SMS");
@@ -1038,7 +1102,51 @@ impl Ui<'_> {
                     self.nav["thread"] = json!(sender);
                     self.nav["source"] = json!(thread_source(&json!(source)));
                 }
+                self.out.push(json!(["scrollBottom"]));
                 self.main_view()?;
+            }
+            "restoreSession" => {
+                // Restore a persisted active conversation after app switch or activity
+                // recreation without forcing a jump to the bottom so scroll is preserved.
+                let raw = if a[1].is_object() {
+                    a[1].clone()
+                } else {
+                    serde_json::from_str::<V>(s(&a[1])).unwrap_or(V::Null)
+                };
+                let thread = s(&raw["thread"]).trim().to_owned();
+                if !thread.is_empty() {
+                    let page = s(&raw["page"]);
+                    let mut restored = json!({"page": if page.is_empty() { "Inbox" } else { page }});
+                    restored["thread"] = json!(thread);
+                    restored["source"] = json!(thread_source(&raw["source"]));
+                    if !s(&raw["filter"]).is_empty() {
+                        restored["filter"] = raw["filter"].clone();
+                    }
+                    if raw["filters"].is_array() {
+                        restored["filters"] = raw["filters"].clone();
+                    }
+                    if raw["filterChosen"] == true {
+                        restored["filterChosen"] = json!(true);
+                    }
+                    if !s(&raw["search"]).is_empty() {
+                        restored["search"] = raw["search"].clone();
+                    }
+                    if !s(&raw["searchFilter"]).is_empty() {
+                        restored["searchFilter"] = raw["searchFilter"].clone();
+                    }
+                    if !s(&raw["threadSearch"]).is_empty() {
+                        restored["threadSearch"] = raw["threadSearch"].clone();
+                    }
+                    if num(&raw["limit"]) > 0 {
+                        restored["limit"] = json!(num(&raw["limit"]));
+                    }
+                    if num(&raw["threadLimit"]) > 0 {
+                        restored["threadLimit"] = json!(num(&raw["threadLimit"]));
+                    }
+                    restored["selected"] = json!("");
+                    restored["selectedList"] = json!([]);
+                    self.nav = restored;
+                }
             }
             "defaultInboxFilter" => {
                 let idx = num(&self.fields["defaultInboxFilter"]) as usize;

@@ -237,9 +237,7 @@ final class Platform {
         return list;
       }
       case "carrierView":{
-        Uri part=MediaFiles.uri(c,r.getLong(1)+"."+r.getInt(2));
-        Intent view=new Intent(Intent.ACTION_VIEW).setDataAndType(part,r.getString(3)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        c.startActivity(Intent.createChooser(view,"Open attachment"));break;
+        c.openAttachment(r.getLong(1)+"."+r.getInt(2),r.getString(3));break;
       }
       case "parts":{
         JSONArray list=new JSONArray();
@@ -252,9 +250,7 @@ final class Platform {
         }return list;
       }
       case "showPart":{
-        Uri part=ContentUris.withAppendedId(Uri.parse("content://mms/part"),r.getLong(1));
-        Intent view=new Intent(Intent.ACTION_VIEW).setDataAndType(part,r.getString(2)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        c.startActivity(Intent.createChooser(view,"Open attachment"));break;
+        c.openAttachment("part"+r.getLong(1),r.getString(2));break;
       }
       case "row":return row(r.getLong(1));
       case "rules":return rules();

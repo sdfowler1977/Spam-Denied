@@ -241,6 +241,7 @@ impl Ui<'_> {
                 self.toast("Forwarded");
                 self.nav["thread"] = json!(to);
                 self.nav["source"] = json!("SMS");
+                self.out.push(json!(["scrollBottom"]));
                 self.refresh();
             }
             "saveDraft" => {

@@ -2383,3 +2383,189 @@ fn a_saved_contact_recategorized_to_promotion_keeps_that_tag() {
     let contacts = card_labels(&phone.main(json!({}), json!({"receive": true})));
     assert_eq!(contacts.len(), 1, "still a saved contact under Contacts");
 }
+
+// ---- Chat UX fixes (1)-(4) ----
+
+#[test]
+fn notification_and_thread_open_scroll_to_newest_message() {
+    let phone = Phone::new();
+    let mut ids = vec![];
+    for i in 1..=80 {
+        ids.push(phone.text(ALICE, &format!("msg {i}"), i * 1000, "SMS", 0));
+    }
+    let newest_id = *ids.last().unwrap();
+
+    // Tapping a notification for the newest message opens the thread at the bottom.
+    let opened = phone.screen(json!(["openNotice", newest_id]), json!({}), json!({"receive": true}), json!({})).unwrap();
+    assert_eq!(opened["state"]["thread"], ALICE);
+    let effects = items(&opened["effects"]);
+    let scroll_pos = effects.iter().position(|e| e[0] == "scrollBottom").expect("scrollBottom effect");
+    let screen_pos = effects.iter().position(|e| e[0] == "screen").expect("screen effect");
+    assert!(scroll_pos < screen_pos, "scrollBottom precedes screen draw: {effects:?}");
+    let bubbles = all(&effects[screen_pos], "bubble");
+    assert_eq!(bubbles.len(), 60, "default page of newest 60 messages");
+    assert_eq!(bubbles.last().unwrap()[1], "msg 80", "newest message is at the bottom");
+    assert!(phone.calls.borrow().iter().any(|c| c[0] == "mark" && c[1] == json!(newest_id)));
+
+    // Tapping an older notification when >60 newer messages exist expands threadLimit so it is loaded.
+    let older_id = ids[9]; // msg 10 -> 70 newer messages exist
+    let older = phone.screen(json!(["openNotice", older_id]), json!({}), json!({"receive": true}), json!({})).unwrap();
+    assert_eq!(older["state"]["threadLimit"], 120);
+    let older_screen = items(&older["effects"]).iter().find(|e| e[0] == "screen").unwrap();
+    let older_bubbles = all(older_screen, "bubble");
+    assert_eq!(older_bubbles.len(), 80, "all 80 messages loaded including target");
+    assert_eq!(older_bubbles.last().unwrap()[1], "msg 80");
+
+    // Opening a group thread from a notification also scrolls to the bottom.
+    phone.exec("INSERT INTO members VALUES(9,?),(9,?)", &json!([ALICE, BOB]));
+    phone.exec("INSERT INTO messages(sender,body,category,stamp,source,reason,seen,thread) VALUES(?,'Group latest',0,99000,'MMS','Local',0,9)", &json!([ALICE]));
+    let gid = phone.sql("SELECT max(id) FROM messages", &json!([]))[0][0].clone();
+    let gopen = phone.screen(json!(["openNotice", gid]), json!({}), json!({"receive": true}), json!({})).unwrap();
+    assert_eq!(gopen["state"]["thread"], "group:9");
+    assert!(items(&gopen["effects"]).iter().any(|e| e[0] == "scrollBottom"));
+
+    // Opening a thread normally from the conversation list emits scrollBottom before refresh.
+    let normal = phone.screen(json!(["thread", ALICE, "SMS"]), json!({"page": "Inbox"}), json!({"receive": true}), json!({})).unwrap();
+    let neffects = items(&normal["effects"]);
+    assert_eq!(neffects[0], json!(["scrollBottom"]));
+    assert_eq!(neffects[1], json!(["refresh"]));
+    let view = phone.main(normal["state"].clone(), json!({"receive": true}));
+    assert_eq!(all(&view, "bubble").last().unwrap()[1], "msg 80");
+
+    // Android adapter guards against pre-layout double-draw resetting scroll to (0, 0).
+    let panel = include_str!("../../android/Panel.java");
+    assert!(panel.contains("case \"scrollBottom\":"), "Panel handles scrollBottom");
+    assert!(panel.contains("boolean ready=same&&placed&&list.getChildCount()>0;"), "Panel guards pre-layout redraw");
+    assert!(panel.contains("chooseScroll("), "Panel uses chooseScroll decision helper");
+}
+
+#[test]
+fn active_chat_session_restores_across_app_switches_with_draft_and_back_exits() {
+    let phone = Phone::new();
+    for i in 1..=70 {
+        phone.text(ALICE, &format!("chat {i}"), i * 1000, "SMS", 0);
+    }
+    // User enters thread from a search list, loads older history, selects a bubble, and types a draft.
+    let open = phone
+        .screen(json!(["thread", ALICE, "SMS"]), json!({"page": "Inbox", "search": "chat", "limit": 120}), json!({"receive": true}), json!({}))
+        .unwrap();
+    let loaded = phone.screen(json!(["more"]), open["state"].clone(), json!({"receive": true}), json!({})).unwrap();
+    assert_eq!(loaded["state"]["threadLimit"], 120);
+    let selected = phone.screen(json!(["select", 1]), loaded["state"].clone(), json!({"receive": true}), json!({})).unwrap();
+    assert_eq!(selected["state"]["selected"], 1);
+    phone.screen(json!(["saveDraft", ALICE, "On my way with pizza"]), selected["state"].clone(), json!({}), json!({})).unwrap();
+
+    // Simulate process death / launcher switch back to Spam Denied with persisted session state.
+    let persisted = selected["state"].to_string();
+    let restored = phone.screen(json!(["restoreSession", persisted]), json!({}), json!({"receive": true}), json!({})).unwrap();
+    assert_eq!(restored["state"]["thread"], ALICE, "active thread preserved");
+    assert_eq!(restored["state"]["source"], "SMS");
+    assert_eq!(restored["state"]["threadLimit"], 120, "loaded scroll history preserved");
+    assert_eq!(restored["state"]["search"], "chat", "parent list search preserved");
+    assert_eq!(restored["state"]["limit"], 120, "parent list scroll window preserved");
+    assert_eq!(restored["state"]["selected"], "", "transient selection cleared on restore");
+    assert!(!items(&restored["effects"]).iter().any(|e| e[0] == "scrollBottom"), "restoreSession does not reset scroll position");
+
+    // Rendering main with the restored state keeps the conversation open and preserves the draft.
+    let screen = phone.main(restored["state"].clone(), json!({"receive": true}));
+    assert_eq!(all(&screen, "bubble").len(), 70);
+    let editor = all(&screen[4], "composer")[0];
+    assert_eq!(editor[7], "On my way with pizza", "unsent draft preserved");
+
+    // Explicit Back navigation still exits the chat back to the list and clears thread state.
+    let back = phone.screen(json!(["back"]), restored["state"].clone(), json!({"receive": true}), json!({})).unwrap();
+    assert_eq!(back["state"]["thread"], "");
+    assert_eq!(back["state"]["search"], "chat");
+    assert_eq!(back["state"]["limit"], 120);
+
+    // Restoring a state after explicit Back stays on the conversation list.
+    let after_back = phone.screen(json!(["restoreSession", back["state"].to_string()]), json!({}), json!({"receive": true}), json!({})).unwrap();
+    assert_eq!(s(&after_back["state"]["thread"]), "");
+    let invalid = phone.screen(json!(["restoreSession", "not-json"]), json!({}), json!({"receive": true}), json!({})).unwrap();
+    assert_eq!(s(&invalid["state"]["thread"]), "");
+
+    // Android adapter persists navigation, scroll position and draft across lifecycle callbacks.
+    let panel = include_str!("../../android/Panel.java");
+    assert!(panel.contains("persistActiveSession()"));
+    assert!(panel.contains("restorePersistedSession("));
+    assert!(panel.contains("encodeScrolls(scrolls)"));
+    assert!(panel.contains("protected void onStop()"));
+    assert!(panel.contains("protected void onNewIntent("));
+    let manifest = include_str!("../../AndroidManifest.xml");
+    assert!(manifest.contains("android:name=\".Notice\" android:exported=\"false\" android:windowSoftInputMode=\"adjustResize\""));
+}
+
+#[test]
+fn picture_bubble_opens_directly_on_one_tap_without_view_full_message_prompt() {
+    let phone = Phone::new();
+    let img1 = phone.text(ALICE, "MMS attachment received", 1000, "MMS", 0);
+    phone.exec("INSERT INTO attachments(message_id,name,mime,path,text,stamp) VALUES(?,'sunset.jpg','image/jpeg','1000.1','',1000)", &json!([img1]));
+    let img2 = phone.text(ALICE, "Check this out", 2000, "Sent", 0);
+    phone.exec("INSERT INTO attachments(message_id,name,mime,path,text,stamp) VALUES(?,'photo.heic','application/octet-stream','2000.heic','',2000)", &json!([img2]));
+
+    let screen = phone.main(json!({"thread": ALICE, "source": "SMS"}), json!({"receive": true}));
+    let bubbles = all(&screen, "bubble");
+    assert_eq!(bubbles.len(), 2);
+
+    for (idx, (expected_path, expected_mime)) in [("1000.1", "image/jpeg"), ("2000.heic", "application/octet-stream")].iter().enumerate() {
+        let b = bubbles[idx];
+        assert!(b[13].is_null(), "picture bubble has no View full message prompt: {b}");
+        assert!(!b.to_string().contains("View full message"), "no View full message text on picture bubble: {b}");
+        let att = &b[9][0];
+        assert_eq!(att["kind"], "image", "{att}");
+        assert_eq!(att["tap"], json!(["openAttachment", expected_path, expected_mime]));
+
+        // One tap opens directly with zero intermediate popup/subscreen.
+        let tapped = phone.screen(att["tap"].clone(), json!({"thread": ALICE}), json!({}), json!({})).unwrap();
+        assert!(items(&tapped["effects"]).is_empty(), "no intermediate subscreen/popup on picture tap: {tapped}");
+        assert!(phone.calls.borrow().contains(&json!(["openAttachment", expected_path, expected_mime])));
+    }
+
+    // Android adapter enlarges pictures directly without chooser or redundant "Open image" button.
+    let panel = include_str!("../../android/Panel.java");
+    assert!(panel.contains("showImageViewer("), "Panel has direct full-screen image viewer");
+    assert!(!panel.contains("Intent.createChooser"), "Panel never shows an intermediate attachment chooser");
+    assert!(!panel.contains("Open image - "), "no redundant Open image button below pictures");
+    assert!(!include_str!("../../android/Platform.java").contains("Intent.createChooser"), "Platform routes media directly");
+}
+
+#[test]
+fn video_bubble_opens_and_autoplays_on_one_tap_and_repeats_cleanly() {
+    let phone = Phone::new();
+    let v1 = phone.text(ALICE, "MMS attachment received", 1000, "MMS", 0);
+    phone.exec("INSERT INTO attachments(message_id,name,mime,path,text,stamp) VALUES(?,'clip.mp4','video/mp4','1000.1','',1000)", &json!([v1]));
+    let v2 = phone.text(ALICE, "Watch this", 2000, "MMS", 0);
+    phone.exec("INSERT INTO attachments(message_id,name,mime,path,text,stamp) VALUES(?,'carrier.3gp','video/3gpp','2000.1','',2000)", &json!([v2]));
+    let v3 = phone.text(ALICE, "", 3000, "Sent", 0);
+    phone.exec("INSERT INTO attachments(message_id,name,mime,path,text,stamp) VALUES(?,'movie.mov','application/octet-stream','3000.mov','',3000)", &json!([v3]));
+
+    let screen = phone.main(json!({"thread": ALICE, "source": "SMS"}), json!({"receive": true}));
+    let bubbles = all(&screen, "bubble");
+    assert_eq!(bubbles.len(), 3);
+
+    for (idx, (path, mime)) in [("1000.1", "video/mp4"), ("2000.1", "video/3gpp"), ("3000.mov", "application/octet-stream")].iter().enumerate() {
+        let b = bubbles[idx];
+        assert!(b[13].is_null(), "video bubble has no View full message prompt: {b}");
+        let att = &b[9][0];
+        assert_eq!(att["kind"], "video", "{att}");
+        assert_eq!(att["tap"], json!(["openAttachment", path, mime]));
+
+        // Tap once and tap again later: both immediately trigger direct open with zero intermediate submenu.
+        for attempt in 0..2 {
+            let before = phone.calls.borrow().len();
+            let tapped = phone.screen(att["tap"].clone(), json!({"thread": ALICE}), json!({}), json!({})).unwrap();
+            assert!(items(&tapped["effects"]).is_empty(), "attempt {attempt}: no intermediate submenu/popup: {tapped}");
+            assert_eq!(phone.calls.borrow()[before], json!(["openAttachment", path, mime]));
+        }
+    }
+
+    // Android adapter opens a full-screen VideoView and starts playback immediately on every tap.
+    let panel = include_str!("../../android/Panel.java");
+    assert!(panel.contains("showVideoPlayer("), "Panel has direct video player");
+    assert!(panel.contains("vv.setOnPreparedListener(") && panel.contains("vv.seekTo(0);") && panel.contains("vv.start();"), "video autoplays from start");
+    assert!(panel.contains("vv.stopPlayback()"), "video releases playback cleanly so repeat taps autoplay");
+    let media_files = include_str!("../../android/MediaFiles.java");
+    for ext in ["mp4", "3gp", "webm", "mov", "mkv", "heic"] {
+        assert!(media_files.contains(ext), "MediaFiles supports {ext}");
+    }
+}

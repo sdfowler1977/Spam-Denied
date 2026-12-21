@@ -462,7 +462,10 @@ public class Panel extends Activity {
 
   void apply(Frame f,JSONObject reply,boolean update) throws Exception {
     if(reply.has("error"))throw new Exception(reply.getString("error"));
-    if(update)state=reply.getJSONObject("state");
+    if(update){
+      state=reply.getJSONObject("state");
+      persistActiveSession();
+    }
     JSONArray effects=reply.getJSONArray("effects");
     for(int i=0;i<effects.length();i++){
       JSONArray e=effects.getJSONArray(i);
@@ -491,7 +494,26 @@ public class Panel extends Activity {
         case "dispatch":event(f,e.getJSONArray(1));break;
         case "task":task(f,e.getJSONArray(1));break;
         case "toast":toast(e.getString(1));break;
-        case "toEnd":scrolls.remove(viewKey());scrollKey=null;list=null;if(composerField!=null)composerField.setText("");break;
+        case "scrollBottom":
+          scrolls.remove(viewKey());
+          if(p!=null)p.edit().remove("activeScroll").remove("activeScrollKey").apply();
+          forceBottom=true;
+          pendingBottom=true;
+          pendingRestore=null;
+          break;
+        case "toEnd":
+          scrolls.remove(viewKey());
+          if(p!=null)p.edit().remove("activeScroll").remove("activeScrollKey").apply();
+          scrollKey=null;
+          list=null;
+          forceBottom=true;
+          pendingBottom=true;
+          pendingRestore=null;
+          if(composerField!=null){
+            suppressDraftWatch=true;
+            try{composerField.setText("");}finally{suppressDraftWatch=false;}
+          }
+          break;
         case "exit":super.onBackPressed();break;
         default:throw new Exception("Unknown view operation");
       }
@@ -606,9 +628,16 @@ public class Panel extends Activity {
     }
   }
 
-  EditText composerField;String composerKey;
+  EditText composerField;String composerKey,composerThread;
+  boolean suppressDraftWatch;
   // Debounced composer draft save; cancelled on Send so sent text is never written back as a draft.
   Runnable pendingDraft;int draftGen;String draftPendingText,draftPendingThread;
+  String restoredDraftThread,restoredDraftText;
+  int restoredDraftSelStart=-1,restoredDraftSelEnd=-1;
+  Dialog activeMediaDialog;
+  VideoView activeVideoView;
+  boolean videoWasPlaying;
+  static java.lang.ref.WeakReference<Notice> liveNotice;
   // Voice typing: the phone's own speech recognizer, offline when the phone supports it.
   void attach(){
     Intent i=new Intent(Intent.ACTION_GET_CONTENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE)
@@ -664,41 +693,337 @@ public class Panel extends Activity {
     if(m.contains("png"))return "png";
     if(m.contains("webp"))return "webp";
     if(m.contains("gif"))return "gif";
+    if(m.contains("heic"))return "heic";
+    if(m.contains("heif"))return "heif";
+    if(m.contains("bmp"))return "bmp";
     if(m.contains("3gp"))return "3gp";
+    if(m.contains("webm"))return "webm";
+    if(m.contains("quicktime")||m.contains("mov"))return "mov";
+    if(m.contains("matroska")||m.contains("mkv"))return "mkv";
+    if(m.contains("m4v"))return "m4v";
     if(m.contains("mp4")&&m.startsWith("audio"))return "m4a";
     if(m.contains("mp4"))return "mp4";
     if(m.contains("mpeg")||m.contains("mp3"))return "mp3";
     if(m.contains("ogg"))return "ogg";
+    if(m.contains("wav"))return "wav";
+    if(m.contains("aac"))return "aac";
+    if(m.contains("amr"))return "amr";
     if(m.contains("pdf"))return "pdf";
     if(m.contains("wordprocessingml"))return "docx";
     if(m.contains("text/plain"))return "txt";
     return "att";
   }
+  static boolean endsWithAny(String value,String[] exts){
+    if(value==null||value.isEmpty())return false;
+    String low=value.trim().toLowerCase(Locale.US);
+    for(String ext:exts)if(low.endsWith(ext))return true;
+    return false;
+  }
+  static String attachmentKind(String hint,String mime,String name,String path){
+    if("image".equals(hint)||"video".equals(hint)||"audio".equals(hint)||"file".equals(hint))return hint;
+    String m=mime==null?"":mime.trim().toLowerCase(Locale.US);
+    if(m.startsWith("image/"))return "image";
+    if(m.startsWith("video/"))return "video";
+    if(m.startsWith("audio/"))return "audio";
+    String[] imgs={".jpg",".jpeg",".png",".webp",".gif",".heic",".heif",".bmp"};
+    String[] vids={".mp4",".3gp",".3gpp",".webm",".mkv",".mov",".m4v"};
+    String[] auds={".m4a",".mp3",".ogg",".wav",".aac",".amr",".opus"};
+    if(endsWithAny(name,imgs)||endsWithAny(path,imgs))return "image";
+    if(endsWithAny(name,vids)||endsWithAny(path,vids))return "video";
+    if(endsWithAny(name,auds)||endsWithAny(path,auds))return "audio";
+    return "file";
+  }
+  static String formatDuration(long ms){
+    if(ms<=0)return "";
+    long totalSec=(ms+500)/1000;
+    long h=totalSec/3600,m=(totalSec%3600)/60,s=totalSec%60;
+    if(h>0)return String.format(Locale.US,"%d:%02d:%02d",h,m,s);
+    return String.format(Locale.US,"%d:%02d",m,s);
+  }
+  String resolveAttachmentFileName(String path,String mt)throws Exception{
+    if(path==null||path.endsWith(".send")||path.endsWith(".tmp")||path.endsWith(".pdu"))
+      throw new java.io.FileNotFoundException("Choose an individual attachment");
+    String targetName=path;
+    if(path.startsWith("content://")||path.startsWith("part")){
+      Uri src=path.startsWith("content://")?Uri.parse(path):ContentUris.withAppendedId(Uri.parse("content://mms/part"),Long.parseLong(path.substring(4)));
+      String cacheName="mms_"+Math.abs(src.toString().hashCode())+"."+extForMime(mt);
+      java.io.File out=MediaFiles.file(this,cacheName);
+      if(!out.exists()||out.length()==0){
+        try(java.io.InputStream in=getContentResolver().openInputStream(src);
+            java.io.FileOutputStream fos=new java.io.FileOutputStream(out)){
+          if(in==null)throw new java.io.FileNotFoundException("Attachment stream unavailable");
+          byte[] buf=new byte[8192];int n;
+          while((n=in.read(buf))>0)fos.write(buf,0,n);
+        }
+      }
+      targetName=cacheName;
+    }
+    return targetName;
+  }
+  void dismissMediaDialog(){
+    if(activeVideoView!=null){
+      try{activeVideoView.stopPlayback();}catch(Exception ignored){}
+      activeVideoView=null;
+    }
+    if(activeMediaDialog!=null){
+      Dialog d=activeMediaDialog;activeMediaDialog=null;
+      try{if(d.isShowing())d.dismiss();}catch(Exception ignored){}
+    }
+  }
+  TextView mediaCloseButton(Dialog d){
+    TextView close=label("\u00d7",24,Color.WHITE);
+    close.setTypeface(Typeface.DEFAULT_BOLD);
+    close.setGravity(Gravity.CENTER);
+    close.setContentDescription("Close");
+    GradientDrawable bg=new GradientDrawable();
+    bg.setShape(GradientDrawable.OVAL);
+    bg.setColor(0x99000000);
+    bg.setStroke(dp(1),0x66ffffff);
+    close.setBackground(bg);
+    close.setOnClickListener(v->d.dismiss());
+    return close;
+  }
+  void applyMediaInsets(View container,View closeBtn){
+    FrameLayout.LayoutParams clp=new FrameLayout.LayoutParams(dp(44),dp(44),Gravity.TOP|Gravity.END);
+    clp.setMargins(dp(12),dp(16),dp(16),dp(12));
+    closeBtn.setLayoutParams(clp);
+    if(Build.VERSION.SDK_INT>=30){
+      container.setOnApplyWindowInsetsListener((v,w)->{
+        android.graphics.Insets in=w.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
+        FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)closeBtn.getLayoutParams();
+        lp.topMargin=in.top+dp(12);
+        lp.rightMargin=in.right+dp(14);
+        closeBtn.setLayoutParams(lp);
+        return w;
+      });
+    }
+  }
+  // Pinch-to-zoom and double-tap zoom for full-screen enlarged pictures.
+  final class ZoomImageView extends ImageView {
+    final Matrix mx=new Matrix();
+    final float[] mv=new float[9];
+    float scale=1f,baseScale=1f,lastX,lastY;
+    boolean dragging,zoomEnabled=true;
+    final ScaleGestureDetector pinch;
+    final GestureDetector taps;
+    ZoomImageView(){
+      super(Panel.this);
+      setScaleType(ScaleType.FIT_CENTER);
+      pinch=new ScaleGestureDetector(Panel.this,new ScaleGestureDetector.SimpleOnScaleGestureListener(){
+        public boolean onScale(ScaleGestureDetector d){
+          if(!zoomEnabled||getDrawable()==null)return false;
+          ensureMatrix();
+          float next=Math.max(1f,Math.min(5f,scale*d.getScaleFactor()));
+          float factor=next/scale;
+          scale=next;
+          mx.postScale(factor,factor,d.getFocusX(),d.getFocusY());
+          clampMatrix();
+          setImageMatrix(mx);
+          return true;
+        }
+      });
+      taps=new GestureDetector(Panel.this,new GestureDetector.SimpleOnGestureListener(){
+        public boolean onDoubleTap(MotionEvent e){
+          if(!zoomEnabled||getDrawable()==null)return false;
+          if(scale>1.05f){resetFit();}
+          else{
+            ensureMatrix();
+            scale=2.5f;
+            mx.postScale(2.5f,2.5f,e.getX(),e.getY());
+            clampMatrix();
+            setImageMatrix(mx);
+          }
+          return true;
+        }
+      });
+    }
+    void setZoomEnabled(boolean enabled){
+      zoomEnabled=enabled;
+      if(!enabled){scale=1f;setScaleType(ScaleType.FIT_CENTER);}
+    }
+    void resetFit(){
+      scale=1f;
+      setScaleType(ScaleType.FIT_CENTER);
+    }
+    void ensureMatrix(){
+      if(getScaleType()==ScaleType.MATRIX)return;
+      Drawable dr=getDrawable();
+      if(dr==null)return;
+      int dw=dr.getIntrinsicWidth(),dh=dr.getIntrinsicHeight();
+      int vw=getWidth(),vh=getHeight();
+      if(dw<=0||dh<=0||vw<=0||vh<=0)return;
+      baseScale=Math.min((float)vw/dw,(float)vh/dh);
+      mx.reset();
+      mx.postScale(baseScale,baseScale);
+      mx.postTranslate((vw-dw*baseScale)/2f,(vh-dh*baseScale)/2f);
+      scale=1f;
+      setScaleType(ScaleType.MATRIX);
+      setImageMatrix(mx);
+    }
+    void clampMatrix(){
+      Drawable dr=getDrawable();
+      if(dr==null)return;
+      int dw=dr.getIntrinsicWidth(),dh=dr.getIntrinsicHeight();
+      int vw=getWidth(),vh=getHeight();
+      mx.getValues(mv);
+      float curW=dw*mv[Matrix.MSCALE_X],curH=dh*mv[Matrix.MSCALE_Y];
+      float tx=mv[Matrix.MTRANS_X],ty=mv[Matrix.MTRANS_Y];
+      float dx=curW<=vw?(vw-curW)/2f-tx:(tx>0?-tx:(tx+curW<vw?vw-(tx+curW):0));
+      float dy=curH<=vh?(vh-curH)/2f-ty:(ty>0?-ty:(ty+curH<vh?vh-(ty+curH):0));
+      mx.postTranslate(dx,dy);
+    }
+    public boolean onTouchEvent(MotionEvent ev){
+      if(!zoomEnabled)return super.onTouchEvent(ev);
+      pinch.onTouchEvent(ev);
+      taps.onTouchEvent(ev);
+      int act=ev.getActionMasked();
+      if(act==MotionEvent.ACTION_DOWN){lastX=ev.getX();lastY=ev.getY();dragging=scale>1.05f;}
+      else if(act==MotionEvent.ACTION_MOVE&&dragging&&!pinch.isInProgress()&&scale>1.05f){
+        mx.postTranslate(ev.getX()-lastX,ev.getY()-lastY);
+        clampMatrix();
+        setImageMatrix(mx);
+        lastX=ev.getX();lastY=ev.getY();
+      }else if(act==MotionEvent.ACTION_UP||act==MotionEvent.ACTION_CANCEL||act==MotionEvent.ACTION_POINTER_UP){
+        dragging=false;
+        if(scale<=1.01f)resetFit();
+      }
+      return true;
+    }
+  }
+  void openExternallyDirect(String targetName,String mt){
+    try{
+      Uri u=MediaFiles.uri(this,targetName);
+      Intent v=new Intent(Intent.ACTION_VIEW).setDataAndType(u,mt).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+      startActivity(v);
+    }catch(ActivityNotFoundException e){toast("No app installed to open this attachment ("+mt+").");}
+    catch(Exception e){toast("Could not open attachment: "+e.getMessage());}
+  }
+  // One-tap full-screen picture enlarge directly in place, with EXIF orientation, GIF animation and zoom.
+  void showImageViewer(final java.io.File f,final String cacheKey,final String targetName,final String mt){
+    dismissMediaDialog();
+    final Dialog d=new Dialog(this,android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+    privacy(d.getWindow());
+    FrameLayout container=new FrameLayout(this);
+    container.setBackgroundColor(Color.BLACK);
+    final ZoomImageView iv=new ZoomImageView();
+    container.addView(iv,new FrameLayout.LayoutParams(-1,-1));
+    Bitmap preview=cacheKey!=null?thumbCache.get(cacheKey):null;
+    if(preview!=null)iv.setImageBitmap(preview);
+    TextView closeBtn=mediaCloseButton(d);
+    container.addView(closeBtn);
+    applyMediaInsets(container,closeBtn);
+    d.setContentView(container);
+    if(d.getWindow()!=null){
+      d.getWindow().setLayout(-1,-1);
+      d.getWindow().setBackgroundDrawable(new ColorDrawable(Color.BLACK));
+      d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+    }
+    d.setOnDismissListener(dlg->{
+      Drawable cur=iv.getDrawable();
+      if(cur instanceof AnimatedImageDrawable)((AnimatedImageDrawable)cur).stop();
+      if(activeMediaDialog==d)activeMediaDialog=null;
+    });
+    activeMediaDialog=d;
+    d.show();
+    io.execute(()->{
+      Drawable decoded=null;
+      try{
+        ImageDecoder.Source src=ImageDecoder.createSource(f);
+        decoded=ImageDecoder.decodeDrawable(src,(decoder,info,source)->{
+          int w=info.getSize().getWidth(),h=info.getSize().getHeight();
+          int maxEdge=Math.max(w,h);
+          if(maxEdge>2048){
+            float ratio=2048f/maxEdge;
+            decoder.setTargetSize(Math.max(1,Math.round(w*ratio)),Math.max(1,Math.round(h*ratio)));
+          }
+        });
+      }catch(Exception ignored){
+        try{
+          BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;
+          BitmapFactory.decodeFile(f.getAbsolutePath(),o);
+          o.inSampleSize=1;
+          while(Math.max(o.outWidth,o.outHeight)/o.inSampleSize>2048)o.inSampleSize*=2;
+          o.inJustDecodeBounds=false;
+          Bitmap bm=BitmapFactory.decodeFile(f.getAbsolutePath(),o);
+          if(bm!=null)decoded=new BitmapDrawable(getResources(),bm);
+        }catch(Exception ignored2){}
+      }
+      final Drawable readyDrawable=decoded;
+      runOnUiThread(()->{
+        if(isDestroyed()||!d.isShowing())return;
+        if(readyDrawable!=null){
+          boolean anim=readyDrawable instanceof AnimatedImageDrawable;
+          iv.setZoomEnabled(!anim);
+          iv.resetFit();
+          iv.setImageDrawable(readyDrawable);
+          if(anim)((AnimatedImageDrawable)readyDrawable).start();
+        }else if(preview==null){
+          d.dismiss();
+          openExternallyDirect(targetName,mt);
+        }
+      });
+    });
+  }
+  // One-tap full-screen video player that starts playing automatically on every tap.
+  void showVideoPlayer(final java.io.File f,final String targetName,final String mt){
+    if(audioPlayer!=null){
+      try{audioPlayer.stop();audioPlayer.release();}catch(Exception ignored){}
+      audioPlayer=null;
+    }
+    dismissMediaDialog();
+    final Dialog d=new Dialog(this,android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+    privacy(d.getWindow());
+    FrameLayout container=new FrameLayout(this);
+    container.setBackgroundColor(Color.BLACK);
+    final VideoView vv=new VideoView(this);
+    container.addView(vv,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
+    final MediaController mc=new MediaController(this);
+    mc.setAnchorView(container);
+    vv.setMediaController(mc);
+    vv.setOnPreparedListener(mp->{
+      mp.setLooping(false);
+      mp.setScreenOnWhilePlaying(true);
+      vv.seekTo(0);
+      vv.start();
+    });
+    vv.setOnErrorListener((mp,what,extra)->{
+      d.dismiss();
+      openExternallyDirect(targetName,mt);
+      return true;
+    });
+    TextView closeBtn=mediaCloseButton(d);
+    container.addView(closeBtn);
+    applyMediaInsets(container,closeBtn);
+    d.setContentView(container);
+    if(d.getWindow()!=null){
+      d.getWindow().setLayout(-1,-1);
+      d.getWindow().setBackgroundDrawable(new ColorDrawable(Color.BLACK));
+      d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+    }
+    d.setOnDismissListener(dlg->{
+      try{mc.hide();}catch(Exception ignored){}
+      try{vv.stopPlayback();}catch(Exception ignored){}
+      if(activeVideoView==vv)activeVideoView=null;
+      if(activeMediaDialog==d)activeMediaDialog=null;
+    });
+    activeMediaDialog=d;
+    activeVideoView=vv;
+    d.show();
+    vv.setVideoPath(f.getAbsolutePath());
+    vv.requestFocus();
+    vv.start();
+  }
   void openAttachment(String path,String mime){
     try{
       String mt=(mime==null||mime.isEmpty())?"*/*":mime;
-      if(path==null || path.endsWith(".send") || path.endsWith(".tmp") || path.endsWith(".pdu"))
-        throw new java.io.FileNotFoundException("Choose an individual attachment");
-      String targetName=path;
-      if(path!=null&&(path.startsWith("content://")||path.startsWith("part"))){
-        Uri src=path.startsWith("content://")?Uri.parse(path):ContentUris.withAppendedId(Uri.parse("content://mms/part"),Long.parseLong(path.substring(4)));
-        String cacheName="mms_"+Math.abs(src.toString().hashCode())+"."+extForMime(mt);
-        java.io.File out=MediaFiles.file(this,cacheName);
-        if(!out.exists()||out.length()==0){
-          try(java.io.InputStream in=getContentResolver().openInputStream(src);
-              java.io.FileOutputStream fos=new java.io.FileOutputStream(out)){
-            if(in==null)throw new java.io.FileNotFoundException("Attachment stream unavailable");
-            byte[] buf=new byte[8192];int n;
-            while((n=in.read(buf))>0)fos.write(buf,0,n);
-          }
-        }
-        targetName=cacheName;
-      }
+      String targetName=resolveAttachmentFileName(path,mt);
       java.io.File f=MediaFiles.file(this,targetName);
       if(!f.exists()||f.length()==0){toast("Attachment file is not downloaded on this device yet.");return;}
-      Uri u=MediaFiles.uri(this,targetName);
-      Intent v=new Intent(Intent.ACTION_VIEW).setDataAndType(u,mt).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-      startActivity(Intent.createChooser(v,"Open attachment"));
+      String kind=attachmentKind("",mt,targetName,path);
+      if("image".equals(kind)){showImageViewer(f,path,targetName,mt);return;}
+      if("video".equals(kind)){showVideoPlayer(f,targetName,mt);return;}
+      if("audio".equals(kind)){playAudio(targetName);return;}
+      openExternallyDirect(targetName,mt);
     }catch(ActivityNotFoundException e){toast("No app installed to open this attachment ("+mime+").");}
     catch(Exception e){toast("Could not open attachment: "+e.getMessage());}
   }
@@ -750,14 +1075,100 @@ public class Panel extends Activity {
   final HashMap<String,int[]> scrolls=new HashMap<>();
   String scrollKey;boolean bottomAnchored;
   JSONArray moreAction;boolean moreAtTop,loadingMore,placed;
+  boolean forceBottom,pendingBottom;
+  int[] pendingRestore;
   String viewKey(){
     return state.optString("page")+"|"+state.optString("filter")+"|"+state.optString("search")+"|"+state.optString("thread");
   }
+  static boolean isAtBottom(ListView lv,int count){
+    if(lv==null||count<=0||lv.getChildCount()==0)return false;
+    if(lv.getLastVisiblePosition()<count-1)return false;
+    View last=lv.getChildAt(lv.getChildCount()-1);
+    return last!=null&&last.getBottom()<=lv.getHeight()-lv.getPaddingBottom()+4;
+  }
+  // Scroll placement decision for draw(): never reads bogus (0, -1) positions before first layout.
+  // Returns {mode, position, top}: mode 0=none, 1=bottom, 2=fromTop.
+  static int[] chooseScroll(
+      boolean thread,
+      boolean same,
+      boolean ready,
+      boolean forceBottom,
+      boolean atEnd,
+      int oldCount,
+      int newCount,
+      int keepFirst,
+      int keepTop,
+      int[] saved,
+      boolean pendingBottom,
+      int[] pendingRestore){
+    if(newCount<=0)return new int[]{0,0,0};
+    if(forceBottom&&thread)return new int[]{1,newCount-1,0};
+    if(ready){
+      if(thread&&atEnd)return new int[]{1,newCount-1,0};
+      if(thread){
+        int pos=Math.max(0,Math.min(newCount-1,newCount-(oldCount-keepFirst)));
+        return new int[]{2,pos,keepTop};
+      }
+      int pos=Math.min(keepFirst,newCount-1);
+      return new int[]{2,pos,keepTop};
+    }
+    if(same){
+      if(pendingRestore!=null&&!(thread&&pendingRestore.length>2&&pendingRestore[2]==1)){
+        int pos=Math.max(0,Math.min(newCount-1,thread?newCount-pendingRestore[0]:pendingRestore[0]));
+        return new int[]{2,pos,pendingRestore[1]};
+      }
+      if(thread||pendingBottom)return new int[]{1,newCount-1,0};
+      return new int[]{0,0,0};
+    }
+    if(saved!=null){
+      if(thread&&saved.length>2&&saved[2]==1)return new int[]{1,newCount-1,0};
+      int pos=Math.max(0,Math.min(newCount-1,thread?newCount-saved[0]:saved[0]));
+      return new int[]{2,pos,saved[1]};
+    }
+    if(thread)return new int[]{1,newCount-1,0};
+    return new int[]{0,0,0};
+  }
+  static String encodeScrolls(Map<String,int[]> map){
+    JSONObject out=new JSONObject();
+    for(Map.Entry<String,int[]> e:map.entrySet()){
+      int[] v=e.getValue();
+      if(v==null||v.length<2)continue;
+      try{
+        JSONArray arr=new JSONArray().put(v[0]).put(v[1]);
+        if(v.length>2)arr.put(v[2]);
+        out.put(e.getKey(),arr);
+      }catch(Exception ignored){}
+    }
+    return out.toString();
+  }
+  static void decodeScrolls(String raw,Map<String,int[]> into){
+    if(raw==null||raw.isEmpty())return;
+    try{
+      JSONObject obj=new JSONObject(raw);
+      for(Iterator<String> it=obj.keys();it.hasNext();){
+        String k=it.next();
+        JSONArray arr=obj.optJSONArray(k);
+        if(arr!=null&&arr.length()>=2){
+          into.put(k,new int[]{arr.optInt(0),arr.optInt(1),arr.optInt(2,0)});
+        }
+      }
+    }catch(Exception ignored){}
+  }
+  void anchorBottom(final ListView lv,int count){
+    if(lv==null||count<=0)return;
+    lv.setSelection(count-1);
+    lv.post(()->{
+      if(lv!=list||rows==null||rows.getCount()<=0)return;
+      int end=rows.getCount()-1;
+      if(pendingBottom&&!isAtBottom(lv,rows.getCount()))lv.setSelection(end);
+    });
+  }
   void remember(){
     // A redraw before the last view was placed would save its unscrolled top as the user's position.
-    if(list==null||scrollKey==null||!placed)return;
+    if(list==null||scrollKey==null||!placed||list.getChildCount()==0)return;
     int first=list.getFirstVisiblePosition();View c=list.getChildAt(0);
-    scrolls.put(scrollKey,new int[]{bottomAnchored?rows.getCount()-first:first,c==null?0:c.getTop()});
+    int atEnd=(bottomAnchored&&isAtBottom(list,rows.getCount()))?1:0;
+    scrolls.put(scrollKey,new int[]{bottomAnchored?rows.getCount()-first:first,c==null?0:c.getTop(),atEnd});
   }
   void draw(JSONArray e)throws Exception {
     Frame next=new Frame();
@@ -777,7 +1188,7 @@ public class Panel extends Activity {
       header.addView(iconButton(icon.getString(0),icon.getString(1),()->event(next,icon.getJSONArray(2))));
     }
     remember();
-    // Lists keep their place; a conversation reopens at its newest message.
+    // Lists keep their place; a conversation reopens at its newest message when left explicitly.
     if(scrollKey!=null&&!scrollKey.endsWith("|")&&!scrollKey.equals(viewKey()))scrolls.remove(scrollKey);
     moreAction=null;loadingMore=false;
     privacy(getWindow());
@@ -787,6 +1198,9 @@ public class Panel extends Activity {
       if("more".equals(n.optString(0))){moreAction=n.getJSONArray(1);moreAtTop="top".equals(n.optString(2));}
     }
     String key=viewKey();boolean thread=!state.optString("thread").isEmpty();
+    if(!thread){
+      composerField=null;composerKey=null;composerThread=null;
+    }
     boolean same=list!=null&&key.equals(scrollKey);
     if(!same){
       list=new ListView(this);rows=new Rows();
@@ -803,22 +1217,55 @@ public class Panel extends Activity {
         }
       });
     }
+    boolean ready=same&&placed&&list.getChildCount()>0;
     int[] saved=same?null:scrolls.get(key);
-    int keepFirst=same?list.getFirstVisiblePosition():0;
-    View c0=same?list.getChildAt(0):null;int keepTop=c0==null?0:c0.getTop();
-    boolean atEnd=same&&list.getLastVisiblePosition()>=rows.getCount()-1;
+    int keepFirst=ready?list.getFirstVisiblePosition():0;
+    View c0=ready?list.getChildAt(0):null;int keepTop=c0==null?0:c0.getTop();
+    boolean atEnd=ready&&isAtBottom(list,rows.getCount());
     int oldCount=rows.getCount();
+    int[] plan=chooseScroll(thread,same,ready,forceBottom,atEnd,oldCount,items.length(),keepFirst,keepTop,saved,pendingBottom,pendingRestore);
+    if(forceBottom&&thread)scrolls.remove(key);
+    forceBottom=false;
     rows.f=next;rows.items=items;
     if(same)rows.notifyDataSetChanged();else list.setAdapter(rows);
-    ListView lv=list;
-    if(same){
-      if(thread&&atEnd)lv.setSelection(items.length()-1);
-      else if(thread)lv.setSelectionFromTop(Math.max(0,items.length()-(oldCount-keepFirst)),keepTop);
-      else lv.setSelectionFromTop(Math.min(keepFirst,Math.max(0,items.length()-1)),keepTop);
-    }else if(saved!=null)lv.setSelectionFromTop(Math.max(0,thread?items.length()-saved[0]:saved[0]),saved[1]);
-    else if(thread)lv.setSelection(items.length()-1);
+    final ListView lv=list;
+    if(plan[0]==1){
+      pendingBottom=true;
+      pendingRestore=null;
+      anchorBottom(lv,items.length());
+    }else if(plan[0]==2){
+      pendingBottom=false;
+      pendingRestore=new int[]{thread?items.length()-plan[1]:plan[1],plan[2],0};
+      lv.setSelectionFromTop(plan[1],plan[2]);
+    }else{
+      pendingBottom=false;
+      pendingRestore=null;
+    }
     scrollKey=key;bottomAnchored=thread;placed=false;
-    lv.post(()->{if(lv==list)placed=true;});
+    lv.post(()->{
+      if(lv!=list)return;
+      if(lv.getChildCount()>0||rows.getCount()==0){
+        if(pendingBottom&&rows.getCount()>0&&!isAtBottom(lv,rows.getCount())){
+          lv.setSelection(rows.getCount()-1);
+          lv.post(()->{if(lv==list){pendingBottom=false;pendingRestore=null;placed=true;}});
+        }else{
+          pendingBottom=false;pendingRestore=null;placed=true;
+        }
+      }else{
+        lv.addOnLayoutChangeListener(new View.OnLayoutChangeListener(){
+          public void onLayoutChange(View v,int l,int t,int r,int b,int ol,int ot,int or,int ob){
+            if(lv!=list){v.removeOnLayoutChangeListener(this);return;}
+            if(lv.getChildCount()>0||rows.getCount()==0){
+              v.removeOnLayoutChangeListener(this);
+              if(pendingBottom&&rows.getCount()>0&&!isAtBottom(lv,rows.getCount())){
+                lv.setSelection(rows.getCount()-1);
+              }
+              lv.post(()->{if(lv==list){pendingBottom=false;pendingRestore=null;placed=true;}});
+            }
+          }
+        });
+      }
+    });
     boolean refocus=thread&&key.equals(composerKey)&&composerField!=null&&composerField.hasFocus();
     View tabs=node(next,e.getJSONArray(3)),bottom=node(next,e.getJSONArray(4));
     home=next;
@@ -1192,64 +1639,167 @@ public class Panel extends Activity {
           body.setText(sb);
           body.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
         }
-        b.addView(body);
+        boolean hasVisual=false;
         if(media){
-          TextView full=button(n.getJSONArray(13).getString(0),false,()->event(f,n.getJSONArray(13).getJSONArray(1)));
-          b.addView(full);
           for(int ai=0;ai<atts.length();ai++){
             JSONObject at=atts.optJSONObject(ai);if(at==null)continue;
-            String aname=at.optString("name","file"),amime=at.optString("mime",""),apath=at.optString("path",""),atxt=at.optString("text","");
-            if(amime.startsWith("audio/")){
+            String ak=attachmentKind(at.optString("kind",""),at.optString("mime",""),at.optString("name",""),at.optString("path",""));
+            if("image".equals(ak)||"video".equals(ak)){hasVisual=true;break;}
+          }
+        }
+        boolean showBody=!name.trim().isEmpty()&&!(hasVisual&&"MMS attachment received".equals(name.trim()));
+        if(showBody)b.addView(body);
+        if(media){
+          final JSONArray selectAct=n.getJSONArray(5);
+          for(int ai=0;ai<atts.length();ai++){
+            JSONObject at=atts.optJSONObject(ai);if(at==null)continue;
+            final String aname=at.optString("name","file"),amime=at.optString("mime",""),apath=at.optString("path",""),atxt=at.optString("text","");
+            String akind=attachmentKind(at.optString("kind",""),amime,aname,apath);
+            final JSONArray tapAct=at.optJSONArray("tap")!=null?at.optJSONArray("tap"):("audio".equals(akind)?a("playAudio",apath):a("openAttachment",apath,amime));
+            if("audio".equals(akind)){
               TextView play=label("Play voice note - "+aname,13,contrastInk(bColor));
               play.setPadding(0,dp(4),0,dp(2));
-              play.setOnClickListener(vw->safe(()->event(f,a("playAudio",apath))));
+              play.setOnClickListener(vw->safe(()->event(f,tapAct)));
               b.addView(play);
               if(!atxt.isEmpty()){
                 TextView tr=label("Transcript: "+atxt,13,secondaryInk(bColor));tr.setMaxWidth(max);b.addView(tr);
               }
-            }else if(amime.startsWith("image/")){
+            }else if("image".equals(akind)){
+              boolean rendered=false;
               try{
-                java.io.File imgf=MediaFiles.file(this,apath);
-                if(imgf.exists()){
+                final boolean localRef=!(apath.startsWith("content://")||apath.startsWith("part"));
+                java.io.File imgf=localRef?MediaFiles.file(this,apath):null;
+                if(!localRef||(imgf!=null&&imgf.exists()&&imgf.length()>0)){
                   ImageView iv=new ImageView(this);iv.setAdjustViewBounds(true);
                   iv.setScaleType(ImageView.ScaleType.FIT_CENTER);iv.setContentDescription(aname);
                   iv.setTag(apath);
-                  iv.setOnClickListener(vw->safe(()->event(f,a("openAttachment",apath,amime))));
+                  iv.setOnClickListener(vw->safe(()->event(f,tapAct)));
+                  iv.setOnLongClickListener(vw->{safe(()->event(f,selectAct));return true;});
                   LinearLayout.LayoutParams ilp=new LinearLayout.LayoutParams(-1,dp(190));ilp.setMargins(0,dp(4),0,dp(4));
                   android.graphics.Bitmap cached=thumbCache.get(apath);
                   if(cached!=null){iv.setImageBitmap(cached);b.addView(iv,ilp);}
                   else{
                     b.addView(iv,ilp);
-                    final String fpath=imgf.getAbsolutePath();
                     io.execute(()->{
                       try{
-                        android.graphics.BitmapFactory.Options o=new android.graphics.BitmapFactory.Options();o.inJustDecodeBounds=true;
-                        android.graphics.BitmapFactory.decodeFile(fpath,o);
-                        o.inSampleSize=1;
-                        while(Math.max(o.outWidth,o.outHeight)/o.inSampleSize>1536)o.inSampleSize*=2;
-                        o.inJustDecodeBounds=false;
-                        android.graphics.Bitmap bm=android.graphics.BitmapFactory.decodeFile(fpath,o);
+                        String resolved=localRef?apath:resolveAttachmentFileName(apath,amime);
+                        java.io.File rf=MediaFiles.file(this,resolved);
+                        if(!rf.exists()||rf.length()==0)return;
+                        android.graphics.Bitmap bm=null;
+                        try{
+                          ImageDecoder.Source src=ImageDecoder.createSource(rf);
+                          bm=ImageDecoder.decodeBitmap(src,(decoder,info,source)->{
+                            int w=info.getSize().getWidth(),h=info.getSize().getHeight();
+                            int maxEdge=Math.max(w,h);
+                            if(maxEdge>1024){
+                              float ratio=1024f/maxEdge;
+                              decoder.setTargetSize(Math.max(1,Math.round(w*ratio)),Math.max(1,Math.round(h*ratio)));
+                            }
+                          });
+                        }catch(Exception ignored){
+                          android.graphics.BitmapFactory.Options o=new android.graphics.BitmapFactory.Options();o.inJustDecodeBounds=true;
+                          android.graphics.BitmapFactory.decodeFile(rf.getAbsolutePath(),o);
+                          o.inSampleSize=1;
+                          while(Math.max(o.outWidth,o.outHeight)/o.inSampleSize>1024)o.inSampleSize*=2;
+                          o.inJustDecodeBounds=false;
+                          bm=android.graphics.BitmapFactory.decodeFile(rf.getAbsolutePath(),o);
+                        }
                         if(bm!=null){
                           thumbCache.put(apath,bm);
-                          iv.post(()->{if(apath.equals(iv.getTag()))iv.setImageBitmap(bm);});
+                          final android.graphics.Bitmap finalBm=bm;
+                          iv.post(()->{if(apath.equals(iv.getTag()))iv.setImageBitmap(finalBm);});
                         }
                       }catch(Exception ignored){}
                     });
                   }
+                  rendered=true;
                 }
               }catch(Exception ignored){}
-              TextView cap=label("Open image - "+aname,13,contrastInk(bColor));cap.setPadding(0,dp(2),0,dp(2));
-              cap.setOnClickListener(vw->safe(()->event(f,a("openAttachment",apath,amime))));
-              b.addView(cap);
+              if(!rendered){
+                TextView cap=label("Picture - "+aname,13,contrastInk(bColor));cap.setPadding(0,dp(4),0,dp(2));
+                cap.setOnClickListener(vw->safe(()->event(f,tapAct)));
+                b.addView(cap);
+              }
+            }else if("video".equals(akind)){
+              FrameLayout tile=new FrameLayout(this);
+              GradientDrawable tileBg=new GradientDrawable();
+              tileBg.setCornerRadius(dp(14));
+              tileBg.setColor(0xff0b1220);
+              tile.setBackground(tileBg);
+              tile.setClipToOutline(true);
+              tile.setContentDescription("Play video "+aname);
+              ImageView thumb=new ImageView(this);
+              thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+              final String vkey="vid:"+apath;
+              thumb.setTag(vkey);
+              tile.addView(thumb,new FrameLayout.LayoutParams(-1,-1));
+              TextView playBadge=label("\u25b6",24,Color.WHITE);
+              playBadge.setGravity(Gravity.CENTER);
+              playBadge.setPadding(dp(3),0,0,0);
+              GradientDrawable circle=new GradientDrawable();
+              circle.setShape(GradientDrawable.OVAL);
+              circle.setColor(0xaa000000);
+              circle.setStroke(dp(2),0xddffffff);
+              playBadge.setBackground(circle);
+              tile.addView(playBadge,new FrameLayout.LayoutParams(dp(56),dp(56),Gravity.CENTER));
+              TextView durBadge=label("",12,Color.WHITE);
+              durBadge.setPadding(dp(8),dp(3),dp(8),dp(3));
+              GradientDrawable durBg=new GradientDrawable();
+              durBg.setCornerRadius(dp(10));
+              durBg.setColor(0xaa000000);
+              durBadge.setBackground(durBg);
+              String cachedDur=videoDurationCache.get(vkey);
+              if(cachedDur!=null&&!cachedDur.isEmpty()){durBadge.setText(cachedDur);durBadge.setVisibility(View.VISIBLE);}
+              else durBadge.setVisibility(View.GONE);
+              FrameLayout.LayoutParams dlp=new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.END);
+              dlp.setMargins(dp(8),dp(8),dp(8),dp(8));
+              tile.addView(durBadge,dlp);
+              android.graphics.Bitmap cachedFrame=thumbCache.get(vkey);
+              if(cachedFrame!=null){thumb.setImageBitmap(cachedFrame);}
+              else{
+                final boolean localRef=!(apath.startsWith("content://")||apath.startsWith("part"));
+                io.execute(()->{
+                  android.media.MediaMetadataRetriever mmr=new android.media.MediaMetadataRetriever();
+                  try{
+                    String resolved=localRef?apath:resolveAttachmentFileName(apath,amime);
+                    java.io.File vf=MediaFiles.file(this,resolved);
+                    if(!vf.exists()||vf.length()==0)return;
+                    mmr.setDataSource(vf.getAbsolutePath());
+                    String durStr=mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION);
+                    String fmt=durStr!=null?formatDuration(Long.parseLong(durStr)):"";
+                    if(!fmt.isEmpty())videoDurationCache.put(vkey,fmt);
+                    android.graphics.Bitmap frame=mmr.getFrameAtTime(-1,android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                    if(frame==null)frame=mmr.getFrameAtTime(0,android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                    if(frame!=null)thumbCache.put(vkey,frame);
+                    final android.graphics.Bitmap finalFrame=frame;
+                    final String finalFmt=fmt;
+                    thumb.post(()->{
+                      if(!vkey.equals(thumb.getTag()))return;
+                      if(finalFrame!=null)thumb.setImageBitmap(finalFrame);
+                      if(!finalFmt.isEmpty()){durBadge.setText(finalFmt);durBadge.setVisibility(View.VISIBLE);}
+                    });
+                  }catch(Exception ignored){}
+                  finally{try{mmr.release();}catch(Exception ignored){}}
+                });
+              }
+              tile.setOnClickListener(vw->safe(()->event(f,tapAct)));
+              tile.setOnLongClickListener(vw->{safe(()->event(f,selectAct));return true;});
+              LinearLayout.LayoutParams vlp=new LinearLayout.LayoutParams(-1,dp(190));vlp.setMargins(0,dp(4),0,dp(4));
+              b.addView(tile,vlp);
             }else{
               TextView doc=label("Open file - "+aname,13,contrastInk(bColor));doc.setPadding(0,dp(4),0,dp(2));
-              doc.setOnClickListener(vw->safe(()->event(f,a("openAttachment",apath,amime))));
+              doc.setOnClickListener(vw->safe(()->event(f,tapAct)));
               b.addView(doc);
               if(!atxt.isEmpty()){
                 String ex=atxt.length()>140?atxt.substring(0,140)+"…":atxt;
                 TextView tr=label(ex,12,secondaryInk(bColor));tr.setMaxWidth(max);b.addView(tr);
               }
             }
+          }
+          JSONArray fullSpec=n.optJSONArray(13);
+          if(fullSpec!=null&&!hasVisual){
+            TextView full=button(fullSpec.getString(0),false,()->event(f,fullSpec.getJSONArray(1)));
+            b.addView(full);
           }
         }
         if(n.optBoolean(11)){
@@ -1279,19 +1829,27 @@ public class Panel extends Activity {
           flushPendingDraft();
           String initDraft=n.optString(7,"");
           String draftThread=n.optString(8,"");
+          int selStart=-1,selEnd=-1;
+          if(restoredDraftThread!=null&&restoredDraftThread.equals(draftThread)){
+            if(restoredDraftText!=null)initDraft=restoredDraftText;
+            selStart=restoredDraftSelStart;selEnd=restoredDraftSelEnd;
+            restoredDraftThread=null;restoredDraftText=null;
+          }
           composerField=field(n.getString(2),initDraft);
           composerField.setBackground(null);
           composerField.setPadding(0,dp(9),0,dp(9));
           composerField.setMinHeight(dp(44));
           composerField.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
           composerField.setVerticalScrollBarEnabled(true);
-          composerField.setSelection(initDraft.length());
+          if(selStart>=0&&selEnd>=selStart&&selEnd<=initDraft.length())composerField.setSelection(selStart,selEnd);
+          else composerField.setSelection(initDraft.length());
           composerField.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
           if(!draftThread.isEmpty()){
             composerField.addTextChangedListener(new TextWatcher(){
               public void beforeTextChanged(CharSequence s,int st,int c,int a){}
               public void onTextChanged(CharSequence s,int st,int b,int c){}
               public void afterTextChanged(Editable s){
+                if(suppressDraftWatch)return;
                 if(s.length()==0||s.length()==1)composerField.requestLayout();
                 final String txt=s.toString();
                 if(pendingDraft!=null)uiHandler.removeCallbacks(pendingDraft);
@@ -1312,6 +1870,7 @@ public class Panel extends Activity {
             });
           }
           composerKey=key;
+          composerThread=draftThread;
         }
         if(composerField.getParent()!=null)((ViewGroup)composerField.getParent()).removeView(composerField);
         f.widgets.put(name,composerField);
@@ -1379,6 +1938,7 @@ public class Panel extends Activity {
     }
   }
   static final android.util.LruCache<String,android.graphics.Bitmap> thumbCache=new android.util.LruCache<>(48);
+  static final android.util.LruCache<String,String> videoDurationCache=new android.util.LruCache<>(48);
   final Handler uiHandler=new Handler(Looper.getMainLooper());
   final Runnable debouncedShow=()->{if(active&&!isDestroyed()){show();pollLive();}};
   BroadcastReceiver receiver =
@@ -1389,9 +1949,89 @@ public class Panel extends Activity {
         }
       };
 
+  void persistActiveSession(){
+    if(p==null)return;
+    String activeThread=state.optString("thread","");
+    if(activeThread.isEmpty()){
+      p.edit().remove("activeNav").remove("activeScroll").remove("activeScrollKey").apply();
+      return;
+    }
+    SharedPreferences.Editor ed=p.edit().putString("activeNav",state.toString());
+    String key=viewKey();
+    int[] pos=scrolls.get(key);
+    if(pos!=null&&pos.length>=2){
+      ed.putString("activeScrollKey",key)
+        .putString("activeScroll",pos[0]+","+pos[1]+","+(pos.length>2?pos[2]:0));
+    }else if(!key.equals(get("activeScrollKey"))){
+      ed.remove("activeScrollKey").remove("activeScroll");
+    }
+    ed.apply();
+  }
+  void restorePersistedSession(boolean finishSupersededNotice){
+    if(p==null)return;
+    String savedNav=get("activeNav");
+    if(savedNav.isEmpty())return;
+    String savedKey=get("activeScrollKey");
+    String savedScroll=get("activeScroll");
+    safe(()->event(home,a("restoreSession",savedNav)));
+    if(!state.optString("thread").isEmpty()){
+      if(!savedKey.isEmpty()&&!savedScroll.isEmpty()){
+        String[] parts=savedScroll.split(",");
+        if(parts.length>=2){
+          try{
+            int[] pos=new int[]{
+              Integer.parseInt(parts[0]),
+              Integer.parseInt(parts[1]),
+              parts.length>2?Integer.parseInt(parts[2]):0
+            };
+            scrolls.put(savedKey,pos);
+            scrolls.put(viewKey(),pos);
+          }catch(NumberFormatException ignored){}
+        }
+      }
+      if(finishSupersededNotice&&!(this instanceof Notice)&&liveNotice!=null){
+        Notice old=liveNotice.get();
+        if(old!=null&&!old.isFinishing()&&!old.isDestroyed())old.finish();
+        liveNotice=null;
+      }
+    }
+  }
+  boolean handleLaunchIntent(Intent in,boolean fresh){
+    if(in==null)return false;
+    long id=this instanceof Notice?in.getLongExtra("row",-1):-1;
+    if(this instanceof Notice&&in.getBooleanExtra("digest",false)){
+      if(fresh)safe(()->event(home,a("hubDigest")));
+      return true;
+    }
+    if(this instanceof Notice&&in.hasExtra("draft")){
+      if(fresh)safe(()->{
+        String n=in.getStringExtra("draft");
+        event(home,a("compose",n,((JSONArray)DispatchJob.change(this,a("agentRead",n))).getString(5)));
+      });
+      return true;
+    }
+    if(id>0){
+      if(fresh)safe(()->event(home,a("openNotice",id)));
+      return true;
+    }
+    if(Intent.ACTION_SENDTO.equals(in.getAction())&&in.getData()!=null){
+      if(fresh){
+        String addr=in.getData().getSchemeSpecificPart().split("\\?",-1)[0];
+        safe(()->event(home,a("compose",addr,in.getStringExtra("sms_body"))));
+      }
+      return true;
+    }
+    if(fresh&&!on("intro2")){
+      p.edit().putBoolean("intro",true).putBoolean("intro2",true).apply();
+      safe(()->event(home,a("welcome")));
+      return true;
+    }
+    return false;
+  }
   public void onCreate(Bundle state) {
     super.onCreate(state);
     init(this);
+    if(this instanceof Notice)liveNotice=new java.lang.ref.WeakReference<>((Notice)this);
     root = box(false);
     applyTheme();
     privacy(getWindow());
@@ -1400,25 +2040,49 @@ public class Panel extends Activity {
     screen.addView(root,new FrameLayout.LayoutParams(-1,-1));
     setContentView(screen);
 
-    if (state!=null) safe(()->this.state=new JSONObject(state.getString("navigation","{}")));
-    long id=this instanceof Notice?getIntent().getLongExtra("row",-1):-1;
-    if(this instanceof Notice&&getIntent().getBooleanExtra("digest",false))safe(()->event(home,a("hubDigest")));
-    else if(this instanceof Notice&&getIntent().hasExtra("draft"))safe(()->{
-      String n=getIntent().getStringExtra("draft");
-      event(home,a("compose",n,((JSONArray)DispatchJob.change(this,a("agentRead",n))).getString(5)));
-    });
-    else if (id>0&&state==null) safe(()->event(home,a("openNotice",id)));
-    else if(Intent.ACTION_SENDTO.equals(getIntent().getAction())&&getIntent().getData()!=null){
-      String addr=getIntent().getData().getSchemeSpecificPart().split("\\?",-1)[0];
-      safe(()->event(home,a("compose",addr,getIntent().getStringExtra("sms_body"))));
-    }else if(!on("intro2")){
-      p.edit().putBoolean("intro",true).putBoolean("intro2",true).apply();
-      safe(()->event(home,a("welcome")));
+    if(state!=null){
+      safe(()->this.state=new JSONObject(state.getString("navigation","{}")));
+      decodeScrolls(state.getString("scrolls",""),scrolls);
+      restoredDraftThread=state.getString("draftThread",null);
+      restoredDraftText=state.getString("draftText",null);
+      restoredDraftSelStart=state.getInt("draftSelStart",-1);
+      restoredDraftSelEnd=state.getInt("draftSelEnd",-1);
+    }
+    boolean handled=handleLaunchIntent(getIntent(),state==null);
+    if(!handled&&state==null)restorePersistedSession(true);
+  }
+  @Override
+  protected void onNewIntent(Intent intent){
+    super.onNewIntent(intent);
+    setIntent(intent);
+    if(intent==null)return;
+    if("local.filter.REVIEWS".equals(intent.getAction())){
+      intent.setAction(null);
+      safe(()->event(home,a("background")));
+      return;
+    }
+    boolean hasTarget=(this instanceof Notice&&(intent.getBooleanExtra("digest",false)
+        ||intent.hasExtra("draft")||intent.getLongExtra("row",-1)>0))
+        ||(Intent.ACTION_SENDTO.equals(intent.getAction())&&intent.getData()!=null);
+    if(hasTarget){
+      flushPendingDraft();
+      handleLaunchIntent(intent,true);
     }
   }
   public void onSaveInstanceState(Bundle b){
+    remember();
+    flushPendingDraft();
+    persistActiveSession();
     super.onSaveInstanceState(b);
     b.putString("navigation",state.toString());
+    b.putString("scrolls",encodeScrolls(scrolls));
+    String activeThread=state.optString("thread","");
+    if(composerField!=null&&!activeThread.isEmpty()&&activeThread.equals(composerThread)){
+      b.putString("draftThread",activeThread);
+      b.putString("draftText",composerField.getText().toString());
+      b.putInt("draftSelStart",composerField.getSelectionStart());
+      b.putInt("draftSelEnd",composerField.getSelectionEnd());
+    }
   }
   public void onResume() {
     super.onResume();
@@ -1435,7 +2099,14 @@ public class Panel extends Activity {
     IntentFilter f = new IntentFilter("local.filter.UPDATE");
     if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, f, Context.RECEIVER_NOT_EXPORTED);
     else registerReceiver(receiver, f);
+    if(!(this instanceof Notice)&&state.optString("thread","").isEmpty()&&!get("activeNav").isEmpty()){
+      restorePersistedSession(false);
+    }
     show();
+    if(videoWasPlaying&&activeVideoView!=null&&activeMediaDialog!=null&&activeMediaDialog.isShowing()){
+      videoWasPlaying=false;
+      try{activeVideoView.start();}catch(Exception ignored){}
+    }
     if ("local.filter.REVIEWS".equals(getIntent().getAction())) {
       getIntent().setAction(null);
       safe(()->event(home,a("background")));
@@ -1466,28 +2137,58 @@ public class Panel extends Activity {
   }
   void cancelPendingDraft(){
     if(pendingDraft!=null)uiHandler.removeCallbacks(pendingDraft);
-    pendingDraft=null;draftPendingText=null;draftGen++;
+    pendingDraft=null;draftPendingText=null;draftPendingThread=null;draftGen++;
   }
-  // Write a typed-but-not-yet-saved draft right away (leaving the app or pressing Back).
+  // Write a typed-but-not-yet-saved draft right away (leaving the app, switching threads or pressing Back).
   void flushPendingDraft(){
-    if(pendingDraft==null)return;
-    uiHandler.removeCallbacks(pendingDraft);
-    pendingDraft=null;
-    final String txt=draftPendingText,thread=draftPendingThread;draftPendingText=null;
-    if(txt==null||thread==null)return;
+    if(pendingDraft!=null){
+      uiHandler.removeCallbacks(pendingDraft);
+      pendingDraft=null;
+    }
+    String txt=draftPendingText,thread=draftPendingThread;
+    draftPendingText=null;draftPendingThread=null;
+    if(composerField!=null&&composerThread!=null&&!composerThread.isEmpty()){
+      txt=composerField.getText().toString();
+      thread=composerThread;
+    }
+    if(txt==null||thread==null||thread.isEmpty()||db==null)return;
+    draftGen++;
     try{
       db.execSQL("INSERT OR IGNORE INTO conversations(phone) VALUES(?)",new Object[]{thread});
       db.execSQL("UPDATE conversations SET draft=? WHERE phone=?",new Object[]{txt,thread});
     }catch(Exception ignored){}
   }
   public void onPause() {
+    remember();
     flushPendingDraft();
+    persistActiveSession();
+    videoWasPlaying=false;
+    if(activeVideoView!=null){
+      try{if(activeVideoView.isPlaying()){videoWasPlaying=true;activeVideoView.pause();}}catch(Exception ignored){}
+    }
     active = false;
     Smart.visible = false;
     ReviewJob.scheduleIfNeeded(this);
     uiHandler.removeCallbacks(debouncedShow);
     unregisterReceiver(receiver);
     super.onPause();
+  }
+  @Override
+  protected void onStop(){
+    remember();
+    flushPendingDraft();
+    persistActiveSession();
+    super.onStop();
+  }
+  @Override
+  protected void onDestroy(){
+    dismissMediaDialog();
+    if(audioPlayer!=null){
+      try{audioPlayer.release();}catch(Exception ignored){}
+      audioPlayer=null;
+    }
+    if(this instanceof Notice&&liveNotice!=null&&liveNotice.get()==this)liveNotice=null;
+    super.onDestroy();
   }
 
 

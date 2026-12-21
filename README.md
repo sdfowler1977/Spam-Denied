@@ -73,7 +73,7 @@ Open **Settings → AI → AI responses → Background replies** to check SMS re
 
 External replies can share recent messages, attachment text, instructions and enabled tone examples from other conversations. The optional mask reduces exposure of phone numbers, links and email addresses. External suggestions always apply the mask. Names and other personal details may remain. **Suggest replies** fills the composer for manual sending. **Draft only** prepares a draft. **Auto-reply** can answer the latest unanswered incoming text immediately when enabled. Carrier and provider charges may apply.
 
-Tap **View full message** for selectable text and the message’s own attachments. Tap a failed message’s retry control to resubmit it. A network submission does not prove recipient delivery. Temporary model errors retry up to four times with increasing delays. SMS submission is never retried automatically.
+Tap a picture in a conversation to enlarge it directly, or tap a video to open and play it automatically. Select any message and tap **Details** (or **View full message** on document attachments) for selectable text and file details. Tap a failed message’s retry control to resubmit it. A network submission does not prove recipient delivery. Temporary model errors retry up to four times with increasing delays. SMS submission is never retried automatically.
 
 The command-line MCP tool `draft_reply` and A2A operation of the same name prepare prompts or validate a supplied answer using caller-provided rows. They cannot send from the phone.
 

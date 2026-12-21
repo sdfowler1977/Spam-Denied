@@ -81,7 +81,7 @@ impl Phone {
                     self.exec(s(&effect[1]), &effect[2]);
                     V::Null
                 }
-                "contact" => json!(false),
+                "contact" => json!(self.names[s(&effect[1])].as_str().is_some_and(|n| !n.is_empty())),
                 _ => json!(true),
             })
         };
@@ -125,6 +125,8 @@ impl Phone {
                     V::Null
                 }
                 "row" => self.sql("SELECT sender,body,category,stamp,source,reason,seen,archived,id FROM messages WHERE id=?", &json!([effect[1]]))[0].clone(),
+                // A number is a saved contact when the phone book stand-in names it.
+                "contact" => json!(self.names[s(&effect[1])].as_str().is_some_and(|n| !n.is_empty())),
                 _ => json!(true),
             })
         };
@@ -162,7 +164,7 @@ fn conversations_group_every_message_of_a_contact_under_their_name() {
     phone.text(ALICE, "Yes, noon works", 2000, "Sent", 0);
     phone.text(ALICE, "Photo from lunch", 3000, "MMS", 0);
     phone.text(BOB, "Call me later", 2500, "SMS", 0);
-    let screen = phone.main(json!({}), json!({"receive":true}));
+    let screen = phone.main(json!({"filterChosen":true}), json!({"receive":true}));
     let cards = all(&screen, "card");
     assert_eq!(cards.len(), 2, "one row per contact");
     assert!(s(&cards[0][1]).contains("Alice Smith"), "named by contact: {}", cards[0][1]);
@@ -223,18 +225,20 @@ fn the_list_scrolls_continuously_instead_of_paging() {
     for i in 0..150 {
         phone.text(&format!("+1702555{:04}", i), "hello", 1000 + i, "SMS", 0);
     }
-    let first = phone.main(json!({}), json!({"receive":true,"height":900}));
+    let first = phone.main(json!({"filterChosen":true}), json!({"receive":true,"height":900}));
     assert_eq!(all(&first, "card").len(), 60);
     assert!(!first.to_string().contains("\"Next\""), "no page buttons");
     let more = all(&first, "more");
     assert_eq!(more.len(), 1);
     let next = phone.screen(more[0][1].clone(), json!({}), json!({"receive":true}), json!({})).unwrap();
     assert_eq!(next["state"]["limit"], 120);
-    let grown = phone.main(next["state"].clone(), json!({"receive":true}));
+    let mut grown_state = next["state"].clone();
+    grown_state["filterChosen"] = json!(true);
+    let grown = phone.main(grown_state, json!({"receive":true}));
     let cards = all(&grown, "card");
     assert_eq!(cards.len(), 120);
     assert_eq!(cards[0][7][1], "+17025550149", "the newest stays on top");
-    let last = phone.main(json!({"limit":180}), json!({"receive":true}));
+    let last = phone.main(json!({"limit":180,"filterChosen":true}), json!({"receive":true}));
     assert_eq!(all(&last, "card").len(), 150);
     assert!(all(&last, "more").is_empty());
 }
@@ -906,13 +910,13 @@ fn thread_parity_pin_archive_mute_unread_swipe_delete_and_group_rename() {
 
     // Pin Alice -> Alice sorts above newer Bob
     phone.screen(json!(["pinThread", ALICE]), json!({}), json!({}), json!({})).unwrap();
-    let list = phone.main(json!({}), json!({}));
+    let list = phone.main(json!({"filterChosen":true}), json!({}));
     let cards = all(&list, "card");
     assert!(s(&cards[0][1]).contains(ALICE) && s(&cards[0][1]).contains("\u{1F4CC}"), "{cards:?}");
 
     // Mute Alice -> mute badge appears
     phone.screen(json!(["muteThread", ALICE]), json!({}), json!({}), json!({})).unwrap();
-    let list = phone.main(json!({}), json!({}));
+    let list = phone.main(json!({"filterChosen":true}), json!({}));
     assert!(s(&all(&list, "card")[0][1]).contains("\u{1F507}"));
 
     // Swipe right (default: archive) archives Bob -> disappears from Inbox, appears in Archive
@@ -958,7 +962,7 @@ fn message_parity_star_forward_delete_drafts_scheduled_sends_and_search_filters(
 
     // Persistent draft shows in thread list
     phone.screen(json!(["saveDraft", ALICE, "Half typed reply"]), json!({}), json!({}), json!({})).unwrap();
-    let list_txt = effects_text(&phone.main(json!({}), json!({})));
+    let list_txt = effects_text(&phone.main(json!({"filterChosen":true}), json!({})));
     assert!(list_txt.contains("Draft: Half typed reply"), "{list_txt}");
 
     // Schedule send -> shows in thread -> cancel works
@@ -2064,7 +2068,7 @@ fn swipe_defaults_customization_and_thread_scope() {
     p.text(ALICE,"group",3,"MMS",0);
     p.exec("UPDATE messages SET thread=9 WHERE body='group'",&json!([]));
     p.exec("INSERT INTO members VALUES(9,?),(9,?)",&json!([ALICE,BOB]));
-    let cards=p.main(json!({}),json!({}));
+    let cards=p.main(json!({"filterChosen":true}),json!({}));
     let card=all(&cards,"card")[0];
     assert_eq!(card[10],"Category");
     assert_eq!(card[11],"Archive");
@@ -2233,4 +2237,94 @@ fn conversation_alert_settings_apply_before_posting_previews() {
             assert_eq!(v[4],"Dinner at six?");
         }
     }
+}
+
+// ---- Contacts tab, default inbox filter, notification opens thread, contacts AI default ----
+fn chip_titles(screen: &V) -> Vec<(String, bool)> {
+    all(screen, "chipbar")[0][1]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c[0] == "button")
+        .map(|c| (s(&c[1]).to_owned(), c[3] == true))
+        .collect()
+}
+
+#[test]
+fn inbox_opens_on_contacts_tab_before_all_and_settings_can_change_the_default() {
+    let mut phone = Phone::new();
+    phone.names = json!({(ALICE): "Alice Smith"});
+    phone.text(ALICE, "Lunch at noon?", 1000, "SMS", 0);
+    phone.text(BOB, "Your code is 1234", 2000, "SMS", 2);
+    let screen = phone.main(json!({}), json!({"receive": true}));
+    let chips = chip_titles(&screen);
+    assert_eq!(chips[0], ("Contacts".to_owned(), true), "{chips:?}");
+    assert_eq!(chips[1].0, "All");
+    let cards = all(&screen, "card");
+    assert_eq!(cards.len(), 1, "Contacts shows only saved contacts");
+    assert_eq!(cards[0][7][1], ALICE);
+
+    // Tapping All shows everyone and sticks for this visit.
+    let nav = phone.screen(json!(["toggleCat", "All"]), json!({}), json!({"receive": true}), json!({})).unwrap()["state"].clone();
+    let all_screen = phone.main(nav.clone(), json!({"receive": true}));
+    assert_eq!(all(&all_screen, "card").len(), 2);
+    assert_eq!(chip_titles(&all_screen)[1], ("All".to_owned(), true));
+
+    // Contacts again.
+    let nav2 = phone.screen(json!(["toggleCat", "Contacts"]), nav, json!({"receive": true}), json!({})).unwrap()["state"].clone();
+    assert_eq!(all(&phone.main(nav2, json!({"receive": true})), "card").len(), 1);
+
+    // Settings: choose All as the default tab.
+    let settings = phone.screen(json!(["settingsGroup", "Conversation list"]), json!({}), json!({}), json!({})).unwrap().to_string();
+    assert!(settings.contains("Default inbox filter"), "{settings}");
+    phone.screen(json!(["defaultInboxFilter"]), json!({}), json!({}), json!({"defaultInboxFilter": 1})).unwrap();
+    let screen = phone.main(json!({}), json!({"receive": true, "defaultInboxFilter": "All"}));
+    assert_eq!(all(&screen, "card").len(), 2, "default All shows everyone");
+    assert_eq!(chip_titles(&screen)[1], ("All".to_owned(), true));
+    let screen = phone.main(json!({}), json!({"receive": true, "defaultInboxFilter": "Notification"}));
+    let cards = all(&screen, "card");
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0][7][1], BOB);
+}
+
+#[test]
+fn tapping_a_message_notification_opens_the_conversation_thread() {
+    let phone = Phone::new();
+    let id = phone.text(ALICE, "Baby won't go to sleep", 1000, "SMS", 0);
+    phone.text(ALICE, "Earlier text", 500, "SMS", 0);
+    let opened = phone.screen(json!(["openNotice", id]), json!({}), json!({"receive": true}), json!({})).unwrap();
+    assert_eq!(opened["state"]["thread"], ALICE, "{opened}");
+    let view = opened["effects"].to_string();
+    assert!(view.contains("quickSend"), "conversation with reply box: {view}");
+    assert!(!view.contains("Correct category"), "not the message detail screen");
+    assert!(phone.calls.borrow().iter().any(|c| c[0] == "mark" && c[1] == json!(id)), "opened message marked read");
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/android/Panel.java")).unwrap();
+    assert!(src.contains("a(\"openNotice\",id)"), "notification tap routes to the thread");
+}
+
+#[test]
+fn saved_contacts_get_no_ai_reply_unless_that_contact_or_all_contacts_is_turned_on() {
+    let mut phone = Phone::new();
+    phone.names = json!({(ALICE): "Alice Smith"});
+    incoming(&phone, ALICE, "Are you free Friday?", 5000, "SMS");
+    assert_eq!(queued(&phone, ALICE), 0, "saved contact gets no AI reply by default");
+    incoming(&phone, BOB, "Unknown sender", 5100, "SMS");
+    assert_eq!(queued(&phone, BOB), 1, "unknown numbers still follow the AI settings");
+
+    // Turn this one contact on.
+    phone.screen(json!(["aiContactSet", ALICE, "contacts", true]), json!({}), json!({}), json!({})).unwrap();
+    incoming(&phone, ALICE, "Friday works?", 6000, "SMS");
+    assert_eq!(queued(&phone, ALICE), 1, "contact switched on gets AI replies");
+
+    // Optional all-contacts switch.
+    let mut phone = Phone::new();
+    phone.names = json!({(ALICE): "Alice Smith"});
+    let ai = phone.screen(json!(["settingsGroup", "AI responses"]), json!({}), json!({}), json!({})).unwrap().to_string();
+    assert!(ai.contains("[\"switch\",\"aiContactsAll\",\"Allow AI replies to all contacts\",false"), "{ai}");
+    phone.screen(json!(["aiGlobalSet", "aiContactsAll"]), json!({}), json!({}), json!({"aiContactsAll": true})).unwrap();
+    incoming(&phone, ALICE, "Hello", 7000, "SMS");
+    assert_eq!(queued(&phone, ALICE), 1, "all contacts allowed");
+    phone.screen(json!(["aiContactSet", ALICE, "contacts"]), json!({}), json!({}), json!({format!("aiFor:{}", &ALICE[2..]): false})).unwrap();
+    incoming(&phone, ALICE, "Hello again", 8000, "SMS");
+    assert_eq!(queued(&phone, ALICE), 0, "contact switched off stays off even when all contacts are allowed");
 }

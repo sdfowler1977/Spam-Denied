@@ -301,6 +301,14 @@ impl Ui<'_> {
                         let sl = swipe_vals.iter().position(|x| *x == self.p["swipeLeft"].as_str().unwrap_or("category")).unwrap_or(5);
                         let sr = swipe_vals.iter().position(|x| *x == self.p["swipeRight"].as_str().unwrap_or("archive")).unwrap_or(0);
                         let mut v = vec![
+                            note("Default inbox filter · the tab the Inbox opens on"),
+                            {
+                                let cur = s(&self.p["defaultInboxFilter"]);
+                                let idx = super::inbox::INBOX_DEFAULTS.iter().position(|x| *x == cur).unwrap_or(0);
+                                choose("defaultInboxFilter", &super::inbox::INBOX_DEFAULTS, idx)
+                            },
+                            button("Save default inbox filter", json!(["defaultInboxFilter"])),
+                            note("Contacts is the default. It shows only conversations with people saved in your phone contacts."),
                             self.toggle("group", "Group messages into conversations", true),
                             note("Off shows every message on its own row."),
                             self.toggle("deliveryReports", "Request SMS delivery reports", false),
@@ -354,9 +362,14 @@ impl Ui<'_> {
                         accent("AI replies"),
                         link(&format!("Background replies - {}", phone::route_label(&self.p,s(&self.p["backgroundReply"]))),"replyBackground"),
                         json!(["switch", "aiReplies", "AI replies (global)", global_on, ["aiGlobalSet", "aiReplies"]]),
-                        note(if global_on { "On: the AI replies automatically to everyone except contacts and numbers switched off." } else { "Off: the AI does not reply to anyone. Your per-contact choices are kept." }),
+                        note(if global_on { "On: the AI replies automatically to unknown numbers and others, except contacts and numbers switched off." } else { "Off: the AI does not reply to anyone. Your per-contact choices are kept." }),
                         json!(["switch", "aiUnknown", "Reply to unknown numbers", unknown_on, ["aiGlobalSet", "aiUnknown"]]),
                         note("On by default. Off: numbers not in your contacts never get an AI reply."),
+                        {
+                            let all_contacts = ai.flag("aiContactsAll", false);
+                            json!(["switch", "aiContactsAll", "Allow AI replies to all contacts", all_contacts, ["aiGlobalSet", "aiContactsAll"]])
+                        },
+                        note("Off by default: saved contacts never get AI replies unless you switch that contact on below or in the conversation's menu. On: saved contacts follow the global AI replies switch, except contacts switched off."),
                         row("AI replies by contact", "Every contact and everyone you have texted, A to Z, each with an on/off switch".into(), json!(["aiContacts"])),
                         row("Excluded numbers", format!("{excluded} with AI replies off · add, pick a contact, remove, search"), json!(["aiExcluded"])),
                         note("You can also switch AI replies for one contact from that conversation's menu, or by long-pressing the conversation in the list. Spam Denied does not have to be the default SMS app for AI replies."),

@@ -191,7 +191,7 @@ impl Ui<'_> {
             "main" | "back" | "nav" | "page" | "search" | "searchSubmit" | "thread" | "group"
             | "filter" | "filters" | "toggleCat" | "source" | "threadSearch" | "select" | "copyMessage" | "speak" | "listen" | "view" | "correct" | "learn" | "more" | "quickSend" | "reportSpam" | "blockSync" | "sendMms" | "attach" | "dropAttachment" | "replyNow"
             | "archive" | "mark" | "release" | "open" | "compose" | "findContact" | "openTo" | "reviewSms" | "send"
-            | "suggest" => self.inbox(a)?,
+            | "suggest" | "openNotice" | "defaultInboxFilter" => self.inbox(a)?,
             "areas" | "area" | "historyAreas" | "areaSave" | "areaPreview" | "enable" | "edit"
             | "propose" | "remove" | "delete" | "preview" | "save" | "bulk" | "filterSettings"
             | "list" | "terms" => self.policy(a)?,

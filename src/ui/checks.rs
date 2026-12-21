@@ -22,7 +22,7 @@ fn navigation_and_storage_queries_follow_the_screen() {
         json!(["main"]),
         json!({}),
         json!({"receive":true}),
-        json!([[], [], []]),
+        json!([[], [], [], [], [], []]),
     );
     let root = &view["view"]["effects"];
     for key in ["Inbox", "Junk"] {

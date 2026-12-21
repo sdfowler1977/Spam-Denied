@@ -55,6 +55,7 @@ impl Phone {
                 Ok(V::Null)
             }
             "engineSend" if self.fail_send => Err("chat notification expired".into()),
+            "contact" => Ok(json!(false)),
             _ => {
                 self.calls.borrow_mut().push(e);
                 Ok(json!(true))

@@ -214,8 +214,7 @@ impl Ui<'_> {
         let f = &p["filters"];
         let smart = f["automatic"] != false && f["smart"] != false;
         let mut info = format!(
-            "Rust {}  ·  {}\n{} rules  ·  {} CPU threads",
-            env!("CARGO_PKG_VERSION"),
+            "{}\n{} rules  ·  {} CPU threads",
             s(&p["abi"]),
             count[0][0],
             p["cpu"]

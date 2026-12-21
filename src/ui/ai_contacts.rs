@@ -146,7 +146,23 @@ impl AiStore<'_, '_> {
                 return Some("AI replies are off for this contact".into());
             }
         }
-        let unknown = !key.starts_with("group:") && self.is_contact(key) == Some(false);
+        // Saved contacts get no automatic AI reply unless this contact was turned on,
+        // or "Allow AI replies to all contacts" is on (off by default).
+        let contact_sender = if key.starts_with("group:") {
+            targets.iter().any(|m| !m.starts_with("group:") && self.is_contact(m) == Some(true))
+        } else {
+            self.is_contact(key) == Some(true)
+        };
+        if contact_sender {
+            let opted_in = targets.iter().any(|t| self.is_allowed(t) || self.mode_on(t));
+            if opted_in {
+                return None;
+            }
+            if !self.flag("aiContactsAll", false) {
+                return Some("AI replies to contacts are off unless you turn this contact on".into());
+            }
+        }
+        let unknown = !contact_sender && !key.starts_with("group:") && self.is_contact(key) == Some(false);
         if unknown && !self.flag("aiUnknown", true) {
             return Some("AI replies to unknown numbers are off".into());
         }
@@ -289,7 +305,7 @@ impl Ui<'_> {
             ka.cmp(&kb)
         });
         let mut n = vec![
-            note("Everyone in your contacts and everyone you have texted, A to Z. Switch a person off and the AI never replies to them. People left on follow the global AI replies switch."),
+            note("Everyone in your contacts and everyone you have texted, A to Z. Saved contacts start with AI replies off; switch a contact on to let the AI reply to that person only. Other numbers follow the global AI replies switch unless switched off."),
             searchbar("aiContactSearch", "Search name or number", s(&self.fields["aiContactSearch"]), json!(["aiContacts"])),
             button("Search", json!(["aiContacts"])),
         ];
@@ -408,7 +424,7 @@ impl Ui<'_> {
                     &name,
                     vec![
                         switch(&format!("aiFor:{}", ai_key(&thread)), "AI replies for this contact", !excluded, json!(["aiContactSet", thread, "longpress"])),
-                        note("Off: the AI never replies to this contact. On: follows the global AI replies switch."),
+                        note("Off: the AI never replies to this contact. On: the AI may reply to this contact, following the global AI replies switch. Saved contacts start off."),
                         button("Open conversation", json!(["thread", thread, "SMS"])),
                     ],
                 );

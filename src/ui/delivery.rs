@@ -535,6 +535,10 @@ mod tests {
         let mut queue = items(&replies).iter();
         let out = work(&req, &mut |cmd| {
             let query = cmd[0] == "query";
+            if cmd[0] == "contact" {
+                calls.push(cmd.clone());
+                return Ok(json!(false));
+            }
             if s(&cmd[1]).contains("kw_") || s(&cmd[1]).contains("thread_settings") || s(&cmd[1]).contains("thread_meta") || s(&cmd[1]).contains("ai_exclusions") || s(&cmd[1]).contains("ai_state") || s(&cmd[1]).contains("ai_allowed") {
                 return Ok(if query { json!([]) } else { json!(true) });
             }
@@ -586,7 +590,7 @@ mod tests {
         assert_eq!(effects[effects.len()-2], json!(["send", "+14155550102", "Hi", 2, 507501, 400000]));
         assert!(s(&effects.last().unwrap()[1]).contains("streak=streak+1"));
         rows[0][0][6] = json!(3);
-        assert_eq!(simulate(req.clone(), json!([rows[0]])).1.len(), 2, "stale generation stops before planning");
+        assert_eq!(simulate(req.clone(), json!([rows[0]])).1.len(), 3, "stale generation stops before planning");
         rows[0][0][6] = json!(2);
         rows[1][0][0] = json!("Your code is 123456");
         req["sensitive"] = json!(true);

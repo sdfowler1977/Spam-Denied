@@ -1407,7 +1407,7 @@ public class Panel extends Activity {
       String n=getIntent().getStringExtra("draft");
       event(home,a("compose",n,((JSONArray)DispatchJob.change(this,a("agentRead",n))).getString(5)));
     });
-    else if (id>0&&state==null) safe(()->event(home,a("view",id)));
+    else if (id>0&&state==null) safe(()->event(home,a("openNotice",id)));
     else if(Intent.ACTION_SENDTO.equals(getIntent().getAction())&&getIntent().getData()!=null){
       String addr=getIntent().getData().getSchemeSpecificPart().split("\\?",-1)[0];
       safe(()->event(home,a("compose",addr,getIntent().getStringExtra("sms_body"))));

@@ -25,6 +25,36 @@ pub(super) fn app_name(package: &str) -> String {
     }
 }
 
+/// Inbox filter tabs the user can pick as the default in Settings.
+pub(super) const INBOX_DEFAULTS: [&str; 5] = ["Contacts", "All", "General", "Notification", "Promotion"];
+
+/// Until the user taps a filter tab, the Inbox shows the default tab from Settings
+/// (Contacts unless changed).
+fn apply_default_filter(nav: &mut V, p: &V) {
+    if nav["filterChosen"] == true {
+        return;
+    }
+    if !s(&nav["filter"]).is_empty() || !active_cats(nav).is_empty() {
+        return;
+    }
+    if !matches!(s(&nav["page"]), "" | "Inbox") {
+        return;
+    }
+    // Search from the top level still covers every conversation, like mail apps.
+    if !s(&nav["search"]).is_empty() {
+        return;
+    }
+    if !s(&nav["searchFilter"]).is_empty() {
+        return;
+    }
+    let d = s(&p["defaultInboxFilter"]);
+    let d = if INBOX_DEFAULTS.contains(&d) { d } else { "Contacts" };
+    nav["filter"] = json!(if d == "All" { "" } else { d });
+    if d == "Contacts" || d == "All" {
+        nav["filters"] = json!([]);
+    }
+}
+
 fn active_cats(nav: &V) -> Vec<String> {
     items(&nav["filters"])
         .iter()
@@ -33,7 +63,7 @@ fn active_cats(nav: &V) -> Vec<String> {
         .collect()
 }
 
-fn selection(nav: &V, p: &V, named: &V, has_delivery: bool) -> (String, Vec<String>) {
+fn selection(nav: &V, p: &V, named: &V, has_delivery: bool, contacts: &(String, String)) -> (String, Vec<String>) {
     let page = s(&nav["page"]);
     let search = s(&nav["search"]);
     let cats = active_cats(nav);
@@ -73,7 +103,12 @@ fn selection(nav: &V, p: &V, named: &V, has_delivery: bool) -> (String, Vec<Stri
         }
     }
     let f = s(&nav["filter"]);
-    if f == "Unread" {
+    if f == "Contacts" {
+        // Senders saved in the phone book, plus group threads with a saved member.
+        sql.push_str(" AND (sender IN (SELECT value FROM json_each(?)) OR (thread > 0 AND thread IN (SELECT value FROM json_each(?))))");
+        args.push(contacts.0.clone());
+        args.push(contacts.1.clone());
+    } else if f == "Unread" {
         sql.push_str(" AND seen=0");
     } else if f == "Starred" {
         sql.push_str(" AND starred=1");
@@ -133,6 +168,38 @@ impl Ui<'_> {
         }
         self.call(json!(["names", senders]))
     }
+    /// JSON lists for the Contacts tab: stored senders that match a saved phone
+    /// contact, and group threads that include at least one saved contact.
+    fn contact_filter(&mut self) -> Result<(String, String)> {
+        use super::ai_contacts::ai_key;
+        let mut keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let book = self.call(json!(["contactAll"])).unwrap_or_else(|_| json!([]));
+        for c in items(&book) {
+            let k = ai_key(s(&c[1]));
+            if !k.is_empty() {
+                keys.insert(k);
+            }
+        }
+        let senders: Vec<String> = items(&self.query("SELECT sender FROM messages WHERE sender IS NOT NULL AND sender<>'' GROUP BY sender", json!([]))?)
+            .iter()
+            .map(|r| s(&r[0]).to_owned())
+            .collect();
+        let members: Vec<(i64, String)> = items(&self.query("SELECT thread,number FROM members", json!([]))?)
+            .iter()
+            .map(|r| (num(&r[0]), s(&r[1]).to_owned()))
+            .collect();
+        let mut lookup: Vec<V> = senders.iter().map(|x| json!(x)).collect();
+        lookup.extend(members.iter().map(|m| json!(m.1)));
+        let names = if lookup.is_empty() { json!({}) } else { self.call(json!(["names", lookup])).unwrap_or_else(|_| json!({})) };
+        let saved = |who: &str, keys: &std::collections::HashSet<String>| {
+            keys.contains(&ai_key(who)) || names[who].as_str().is_some_and(|n| !n.is_empty())
+        };
+        let contact_senders: Vec<&String> = senders.iter().filter(|x| saved(x, &keys)).collect();
+        let mut threads: Vec<i64> = members.iter().filter(|m| saved(&m.1, &keys)).map(|m| m.0).collect();
+        threads.sort();
+        threads.dedup();
+        Ok((json!(contact_senders).to_string(), json!(threads).to_string()))
+    }
     fn messages(&mut self) -> Result<Nodes> {
         if !s(&self.nav["thread"]).is_empty() {
             return self.conversation();
@@ -148,8 +215,12 @@ impl Ui<'_> {
             n.push(link("Keyword replies","kwHome"));
             if !search.is_empty(){n.push(link("Clear search","search"));}
         } else if matches!(page.as_str(), "" | "Inbox") {
+            let contacts_active = f == "Contacts";
             let all_active = f.is_empty() && cats.is_empty();
-            let mut pills = vec![json!(["button", "All", ["toggleCat", "All"], all_active])];
+            let mut pills = vec![
+                json!(["button", "Contacts", ["toggleCat", "Contacts"], contacts_active]),
+                json!(["button", "All", ["toggleCat", "All"], all_active]),
+            ];
             for c in ["General", "Notification", "Promotion", "Transaction"] {
                 let on = cats.iter().any(|x| x == c) || f == c;
                 pills.push(json!(["button", c, ["toggleCat", c], on]));
@@ -193,7 +264,8 @@ impl Ui<'_> {
         } else {
             std::collections::HashSet::new()
         };
-        let (sql, params) = selection(&self.nav, &self.p, &named, has_delivery);
+        let contacts = if s(&self.nav["filter"]) == "Contacts" { self.contact_filter()? } else { ("[]".to_owned(), "[]".to_owned()) };
+        let (sql, params) = selection(&self.nav, &self.p, &named, has_delivery, &contacts);
         let fast_key = if group_threads.is_empty() {
             "sender||'|'||(CASE WHEN thread>0 OR source IN ('SMS','Sent','MMS') THEN 'SMS' ELSE source END)"
         } else {
@@ -493,6 +565,7 @@ impl Ui<'_> {
         Ok(n)
     }
     fn main_view(&mut self) -> Result {
+        apply_default_filter(&mut self.nav, &self.p);
         let page = s(&self.nav["page"]).to_string();
         let thread = s(&self.nav["thread"]).to_string();
         let heading = if !thread.is_empty() {
@@ -719,9 +792,15 @@ impl Ui<'_> {
                 } else if !s(&self.nav["search"]).is_empty() {
                     self.nav["search"] = json!("");
                     self.nav["limit"] = json!(0);
-                } else if !s(&self.nav["filter"]).is_empty() {
+                } else if self.nav["filterChosen"] == true && (!s(&self.nav["filter"]).is_empty() || !active_cats(&self.nav).is_empty()) {
                     self.nav["filter"] = json!("");
+                    self.nav["filters"] = json!([]);
+                    self.nav["filterChosen"] = json!(false);
                     self.nav["limit"] = json!(0);
+                } else if !s(&self.nav["filter"]).is_empty() && self.nav["filterChosen"] != true {
+                    // Default Contacts tab: back leaves the app like back from All.
+                    self.out.push(json!(["exit"]));
+                    return Ok(());
                 } else if !matches!(s(&self.nav["page"]), "Inbox" | "") {
                     self.nav = json!({"page":"Inbox"});
                 } else {
@@ -814,6 +893,7 @@ impl Ui<'_> {
                             self.nav["page"] = json!("Junk");
                         }
                         self.nav["filters"] = json!([]);
+                        self.nav["filterChosen"] = json!(true);
                         self.nav["filter"] = json!(if a[1] == "All" { "" } else { s(&a[1]) });
                         self.close(1);
                     }
@@ -822,13 +902,30 @@ impl Ui<'_> {
             }
             "toggleCat" => {
                 let target = s(&a[1]);
+                apply_default_filter(&mut self.nav, &self.p);
+                self.nav["filterChosen"] = json!(true);
                 self.nav["limit"] = json!(0);
-                if target == "All" {
+                if target == "Contacts" {
+                    let on = s(&self.nav["filter"]) == "Contacts";
+                    self.nav["filters"] = json!([]);
+                    if on {
+                        // Tapping Contacts again returns to All.
+                        self.nav["filter"] = json!("");
+                    } else {
+                        self.nav["filter"] = json!("Contacts");
+                    }
+                } else if target == "All" {
                     self.nav["filters"] = json!([]);
                     self.nav["filter"] = json!("");
                 } else if matches!(target, "Unread" | "Starred") {
+                    if s(&self.nav["filter"]) == "Contacts" {
+                        self.nav["filter"] = json!("");
+                    }
                     self.nav["filter"] = json!(if s(&self.nav["filter"]) == target { "" } else { target });
                 } else if CATS.iter().take(4).any(|c| *c == target) {
+                    if s(&self.nav["filter"]) == "Contacts" {
+                        self.nav["filter"] = json!("");
+                    }
                     let mut cats = active_cats(&self.nav);
                     // Migrate legacy single-category filter if present
                     let cur_f = s(&self.nav["filter"]).to_string();
@@ -846,7 +943,7 @@ impl Ui<'_> {
                 self.refresh();
             }
             "filters" => {
-                let mut names = vec!["All", "Unread"];
+                let mut names = vec!["Contacts", "All", "Unread"];
                 if self.nav["page"] != "Junk" {
                     names.extend(CATS);
                 }
@@ -869,6 +966,40 @@ impl Ui<'_> {
                     json!(["group"]),
                 ));
                 self.show("Filters", n);
+            }
+            "openNotice" => {
+                // A tapped message notification opens that sender's conversation thread.
+                let id = a[1].clone();
+                let m = self.query("SELECT sender,source,thread FROM messages WHERE id=?", json!([id]))?;
+                if items(&m).first().is_none_or(|r| !r.is_array()) {
+                    self.nav = json!({"page":"Inbox"});
+                    return self.main_view();
+                }
+                let sender = s(&m[0][0]).to_owned();
+                let source = s(&m[0][1]).to_owned();
+                let tid = num(&m[0][2]);
+                let group = tid > 0 && !items(&self.query("SELECT thread FROM members WHERE thread=? GROUP BY thread HAVING count(*)>1", json!([tid]))?).is_empty();
+                self.call(json!(["mark", id, true]))?;
+                self.close(255);
+                self.nav = json!({"page":"Inbox"});
+                self.nav["threadSearch"] = json!("");
+                self.nav["selected"] = json!("");
+                self.nav["threadLimit"] = json!(0);
+                if group {
+                    self.nav["thread"] = json!(format!("group:{tid}"));
+                    self.nav["source"] = json!("SMS");
+                } else {
+                    self.nav["thread"] = json!(sender);
+                    self.nav["source"] = json!(thread_source(&json!(source)));
+                }
+                self.main_view()?;
+            }
+            "defaultInboxFilter" => {
+                let idx = num(&self.fields["defaultInboxFilter"]) as usize;
+                let val = INBOX_DEFAULTS.get(idx).copied().unwrap_or("Contacts");
+                self.store(json!({"defaultInboxFilter": val}))?;
+                self.toast(&format!("Inbox opens on {val}"));
+                self.refresh();
             }
             "view" => self.detail(&a[1])?,
             "correct" => self.show(
